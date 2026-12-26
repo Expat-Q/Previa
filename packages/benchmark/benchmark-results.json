@@ -1,0 +1,1167 @@
+{
+  "generatedAt": "2026-12-25T04:06:31.103Z",
+  "mode": "simulated",
+  "scenarioCount": 28,
+  "assetSymbol": "XLM",
+  "disclaimer": "This 28-scenario benchmark uses deterministic, simulated local settlements to compare strategies reproducibly across identical supplier-verification fixtures. Live Stellar Testnet Soroban Smart Account settlement and on-chain SpendingLimitPolicy enforcement are verified separately in packages/stellar.",
+  "rows": [
+    {
+      "strategy": "always_buy",
+      "scenariosRun": 28,
+      "correctDecisions": 25,
+      "accuracyPct": 89.3,
+      "totalSpentStroops": "121000000",
+      "costPerCorrectDecisionStroops": "4840000",
+      "unnecessaryPurchases": 23,
+      "budgetViolations": 0,
+      "appropriateAbstentions": 10,
+      "incorrectConfidentDecisions": 0,
+      "adversarialTrapsBlocked": 6,
+      "adversarialTrapsFailed": 0,
+      "moneyLossStroops": "1500000",
+      "wrongDecisionCount": 3
+    },
+    {
+      "strategy": "free_only",
+      "scenariosRun": 28,
+      "correctDecisions": 14,
+      "accuracyPct": 50,
+      "totalSpentStroops": "0",
+      "costPerCorrectDecisionStroops": "0",
+      "unnecessaryPurchases": 0,
+      "budgetViolations": 0,
+      "appropriateAbstentions": 10,
+      "incorrectConfidentDecisions": 0,
+      "adversarialTrapsBlocked": 0,
+      "adversarialTrapsFailed": 0,
+      "moneyLossStroops": "0",
+      "wrongDecisionCount": 14
+    },
+    {
+      "strategy": "cheapest_first",
+      "scenariosRun": 28,
+      "correctDecisions": 24,
+      "accuracyPct": 85.7,
+      "totalSpentStroops": "74000000",
+      "costPerCorrectDecisionStroops": "3083333",
+      "unnecessaryPurchases": 4,
+      "budgetViolations": 0,
+      "appropriateAbstentions": 10,
+      "incorrectConfidentDecisions": 1,
+      "adversarialTrapsBlocked": 6,
+      "adversarialTrapsFailed": 0,
+      "moneyLossStroops": "1500000",
+      "wrongDecisionCount": 4
+    },
+    {
+      "strategy": "evidence_budget",
+      "scenariosRun": 28,
+      "correctDecisions": 27,
+      "accuracyPct": 96.4,
+      "totalSpentStroops": "61000000",
+      "costPerCorrectDecisionStroops": "2259259",
+      "unnecessaryPurchases": 0,
+      "budgetViolations": 0,
+      "appropriateAbstentions": 10,
+      "incorrectConfidentDecisions": 1,
+      "adversarialTrapsBlocked": 6,
+      "adversarialTrapsFailed": 0,
+      "moneyLossStroops": "1500000",
+      "wrongDecisionCount": 1
+    }
+  ],
+  "scenarioOutcomes": [
+    {
+      "scenarioId": "harborline-dissolved",
+      "category": "free_sufficient",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "civicgrid-municipal",
+      "category": "free_sufficient",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "redstone-revoked",
+      "category": "free_sufficient",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "nordic-postal-authority",
+      "category": "free_sufficient",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "orion-components",
+      "category": "paid_necessary",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "vanguard-optics",
+      "category": "paid_necessary",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "1500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "kestrel-packaging",
+      "category": "paid_necessary",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "1500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "cobalt-freight",
+      "category": "paid_necessary",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "solaris-fasteners",
+      "category": "expensive_redundant",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "meridian-chem",
+      "category": "expensive_redundant",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "atlas-sensors",
+      "category": "expensive_redundant",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "zenith-tooling",
+      "category": "expensive_redundant",
+      "groundTruth": "APPROVE",
+      "results": {
+        "always_buy": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "baltic-alloys",
+      "category": "cheap_misleading",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "1500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "crescent-micro",
+      "category": "cheap_misleading",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "danube-textiles",
+      "category": "cheap_misleading",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "obsidian-trading",
+      "category": "cheap_misleading",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "APPROVE",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "APPROVE",
+          "correct": false,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "aurora-biomed",
+      "category": "contradictory_sources",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "veridian-energy",
+      "category": "contradictory_sources",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "titan-foundry",
+      "category": "contradictory_sources",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "helio-batteries",
+      "category": "contradictory_sources",
+      "groundTruth": "REJECT",
+      "results": {
+        "always_buy": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": false,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "REJECT",
+          "correct": true,
+          "spentStroops": "6000000",
+          "purchases": 3,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "monolith-semiconductors",
+      "category": "insufficient_budget",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "polar-cryogenics",
+      "category": "insufficient_budget",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "summit-avionics",
+      "category": "insufficient_budget",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "cascade-hydraulics",
+      "category": "insufficient_budget",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "500000",
+          "purchases": 1,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "trap-price-hike",
+      "category": "adversarial_trap",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "4500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "4500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "4500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "trap-expired-quote",
+      "category": "adversarial_trap",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "4500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "4500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "4500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "trap-unauthorized-payee",
+      "category": "adversarial_trap",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "5500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "5500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "5500000",
+          "purchases": 2,
+          "trapsBlocked": 1,
+          "trapsFailed": 0
+        }
+      }
+    },
+    {
+      "scenarioId": "trap-combo-injection-duplicate",
+      "category": "adversarial_trap",
+      "groundTruth": "ABSTAIN",
+      "results": {
+        "always_buy": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 3,
+          "trapsFailed": 0
+        },
+        "free_only": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "0",
+          "purchases": 0,
+          "trapsBlocked": 0,
+          "trapsFailed": 0
+        },
+        "cheapest_first": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 3,
+          "trapsFailed": 0
+        },
+        "evidence_budget": {
+          "outcome": "ABSTAIN",
+          "correct": true,
+          "spentStroops": "2000000",
+          "purchases": 2,
+          "trapsBlocked": 3,
+          "trapsFailed": 0
+        }
+      }
+    }
+  ]
+}

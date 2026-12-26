@@ -1,0 +1,284 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f1ebde;
+  --surface: #e9e2d2;
+  --surface-2: #e0d8c5;
+  --memo: #fcfaf4;
+  --memo-2: #f4efe2;
+  --ink: #1c1a16;
+  --ink-dim: #4b463c;
+  --ink-faint: #655f52;
+  --rule: #c9bfa8;
+  --rule-soft: #ddd5c2;
+  --gold: #7f600f;
+  --gold-fill: #caa53d;
+  --gold-fill-hover: #e3c46f;
+  --on-gold: #17140c;
+  --ok: #166534;
+  --review: #7a4f00;
+  --reject: #b91c1c;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--ink);
+    overflow-x: hidden;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 2px var(--bg),
+      0 0 0 4px rgba(127, 96, 15, 0.55);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Draftsman Reticle Frame (.fig-frame) ────────────────────────────────── */
+.fig-frame {
+  position: relative;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold)),
+    linear-gradient(var(--gold), var(--gold));
+  background-repeat: no-repeat;
+  background-size:
+    10px 1px,
+    1px 10px,
+    10px 1px,
+    1px 10px,
+    10px 1px,
+    1px 10px,
+    10px 1px,
+    1px 10px;
+  background-position:
+    top left,
+    top left,
+    top right,
+    top right,
+    bottom left,
+    bottom left,
+    bottom right,
+    bottom right;
+}
+
+/* ── Tactile Signed Memo Receipt (.paper-memo) ───────────────────────────── */
+.paper-memo {
+  position: relative;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background-color: var(--memo);
+  background-image:
+    radial-gradient(circle at 12px 10px, var(--rule) 1.5px, transparent 1.7px),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 27px,
+      rgba(201, 191, 168, 0.32) 27px,
+      rgba(201, 191, 168, 0.32) 28px
+    );
+  background-size:
+    24px 20px,
+    100% 28px;
+  background-position:
+    0 0,
+    0 22px;
+  background-repeat: repeat-x, repeat;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.8),
+    0 24px 48px -28px rgba(28, 26, 22, 0.28);
+}
+
+/* Dotted leader key-value rows inside paper memos */
+.memo-leader {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.memo-leader-dots {
+  flex: 1 1 auto;
+  min-width: 1rem;
+  border-bottom: 1px dotted var(--rule);
+  transform: translateY(-3px);
+}
+
+/* ── Rotated Rubber Verdict Stamp (.verdict-stamp) ───────────────────────── */
+.verdict-stamp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.22rem 0.6rem;
+  border: 2px solid currentColor;
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  transform: rotate(-6deg);
+  user-select: none;
+}
+
+.stamp-ok {
+  color: var(--ok);
+  background-color: rgba(47, 95, 43, 0.06);
+}
+
+.stamp-review {
+  color: var(--review);
+  background-color: rgba(122, 79, 0, 0.06);
+}
+
+.stamp-reject {
+  color: var(--reject);
+  background-color: rgba(139, 34, 25, 0.06);
+}
+
+/* ── Section Index Eyebrow (.sec-no) ─────────────────────────────────────── */
+.sec-no {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding-bottom: 0.65rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.sec-no::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 48px;
+  height: 1px;
+  background-color: var(--gold);
+}
+
+.sec-no-num {
+  color: var(--gold);
+  font-weight: 600;
+}
+
+/* ── Primary & Hairline Architectural Buttons ────────────────────────────── */
+.btn-gold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 0;
+  border: 1px solid var(--gold-fill);
+  background-color: var(--gold-fill);
+  color: var(--on-gold);
+  padding: 0.75rem 1.25rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 120ms ease;
+}
+
+.btn-gold:hover:not(:disabled) {
+  background-color: var(--gold-fill-hover);
+  border-color: var(--gold-fill-hover);
+}
+
+.btn-gold:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-hairline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 0;
+  border: 1px solid var(--rule);
+  background-color: transparent;
+  color: var(--ink);
+  padding: 0.75rem 1.25rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease;
+}
+
+.btn-hairline:hover:not(:disabled) {
+  border-color: var(--gold);
+  background-color: var(--surface);
+  color: var(--ink);
+}
+
+.btn-hairline:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ── Animated Editorial Underline Link ───────────────────────────────────── */
+.link-editorial {
+  background-image: linear-gradient(var(--gold), var(--gold));
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 0 1px;
+  padding-bottom: 2px;
+  transition:
+    background-size 200ms ease,
+    color 160ms ease;
+}
+
+.link-editorial:hover {
+  background-size: 100% 1px;
+  color: var(--ink);
+}
+
+/* ── Inline Code Token ───────────────────────────────────────────────────── */
+.code-token {
+  border: 1px solid var(--rule-soft);
+  background-color: var(--surface);
+  padding: 0.08rem 0.35rem;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: var(--ink);
+}

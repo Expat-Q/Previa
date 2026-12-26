@@ -1,0 +1,35 @@
+{
+  "name": "@evidencebudget/stellar",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "setup:testnet": "tsx src/setupTestnet.ts",
+    "setup:testnet:usdc": "tsx src/setupTestnetUsdc.ts",
+    "sweep:usdc": "tsx src/sweepUsdc.ts"
+  },
+  "dependencies": {
+    "@evidencebudget/shared": "*",
+    "@stellar/stellar-sdk": "17.5.0",
+    "@x402/core": "2.34.0",
+    "@x402/express": "2.34.0",
+    "@x402/fetch": "2.34.0",
+    "@x402/stellar": "2.34.0",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "smart-account-kit": "0.11.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.1"
+  }
+}

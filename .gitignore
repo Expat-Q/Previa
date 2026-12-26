@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.next/
+.env
+.env.local
+.usdc-setup.json
+data/
+packages/server/data/
+contracts/*/target/
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store

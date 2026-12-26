@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "paths": {
+      "@evidencebudget/shared": ["../shared/dist/index.d.ts"],
+      "@evidencebudget/engine": ["../engine/dist/index.d.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}
