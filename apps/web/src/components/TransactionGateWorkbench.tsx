@@ -44,6 +44,7 @@ import {
   setDemoModeSession,
   type AuthType,
 } from "@/lib/freighter";
+import { GateStepper } from "@/components/GateStepper";
 
 const CLAWBACK_TESTNET_ISSUER =
   "GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD";
@@ -804,6 +805,26 @@ function GateWorkbenchInner({
       </div>
       )}
 
+      {/* Crisp 5-Stage Horizontal Progress Stepper */}
+      <div className="mt-6">
+        <GateStepper
+          stages={checklist.map((step) => ({
+            num: step.num,
+            label:
+              step.num === "01"
+                ? "Intent"
+                : step.num === "02"
+                  ? "Quote"
+                  : step.num === "03"
+                    ? "Risk"
+                    : step.num === "04"
+                      ? "Policy"
+                      : "Settle",
+            state: step.state,
+          }))}
+        />
+      </div>
+
       {/* Main 2-Column Workbench */}
       <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-[1.02fr_1fr]">
         {/* Left: Traditional Swap / Send Card */}
@@ -1408,6 +1429,16 @@ function GateWorkbenchInner({
                     </div>
                   </div>
                 )}
+
+              <div className="mt-5 flex justify-end border-t border-[var(--rule-soft)] pt-3">
+                <Link
+                  href={`/receipt/${scanResult.intent.id}`}
+                  className="link-editorial inline-flex items-center gap-1 text-xs font-medium text-[var(--ink)]"
+                >
+                  Open printable receipt
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
             </div>
           )}
         </div>

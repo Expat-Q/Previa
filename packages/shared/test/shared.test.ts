@@ -212,7 +212,7 @@ test("Strict domain schemas validate all 16 lifecycle states, quotes, risk, poli
     ...DEFAULT_POLICY_CONFIG,
     updatedAt: now,
   });
-  assert.equal(policy.dailyCapStroops, "50000000");
+  assert.equal(policy.dailyCapStroops, "1000000000");
 
   TransactionIntentSchema.parse({
     id: "intent_1",

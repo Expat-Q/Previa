@@ -1,200 +1,90 @@
 "use client";
 
 import React, { useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
-  ExternalLink,
   ShieldAlert,
 } from "lucide-react";
-import { LIVE_SMART_ACCOUNT_ID, stellarContractUrl, truncateAddress } from "@/lib/api";
+import { LIVE_SMART_ACCOUNT_ID, stellarContractUrl } from "@/lib/api";
 
 type StepTone = "ok" | "reject" | "review";
-
-interface ChecklistStep {
-  num: string;
-  label: string;
-  detail: string;
-  status: string;
-  tone: StepTone;
-}
 
 interface HeroScenario {
   id: string;
   tabLabel: string;
-  docNo: string;
-  title: string;
-  subtitle: string;
-  stampText: string;
-  stampClass: string;
-  steps: ChecklistStep[];
-  summaryLabel: string;
-  summaryValue: string;
-  note: string;
+  eyebrow: string;
+  amount: string;
+  target: string;
+  badgeText: string;
+  badgeClass: string;
+  rowA: { label: string; value: string; tone: StepTone };
+  rowB: { label: string; value: string; tone: StepTone };
+  rowC: { label: string; value: string; tone: StepTone };
+  floatingTitle: string;
+  floatingSubtitle: string;
+  floatingCode: string;
+  tone: StepTone;
 }
 
 const HERO_SCENARIOS: HeroScenario[] = [
   {
     id: "approved",
-    tabLabel: "01 APPROVED",
-    docNo: "GATE RECEIPT · SWAP 0.20 USDC → XLM",
-    title: "XLM · Horizon SDEX Swap",
-    subtitle: "Clean asset + within 1.00 USDC auto-approval threshold",
-    stampText: "APPROVED",
-    stampClass: "stamp-ok",
-    steps: [
-      {
-        num: "01",
-        label: "Intent & Balance",
-        detail: "0.20 USDC from Smart Account",
-        status: "VALID",
-        tone: "ok",
-      },
-      {
-        num: "02",
-        label: "SDEX Quote & Slippage",
-        detail: "Horizon SDEX · 2.0183 XLM · 0.00% impact",
-        status: "0 BPS",
-        tone: "ok",
-      },
-      {
-        num: "03",
-        label: "Counterparty Risk",
-        detail: "Native XLM asset · No clawback",
-        status: "LOW RISK",
-        tone: "ok",
-      },
-      {
-        num: "04",
-        label: "Policy & Daily Cap",
-        detail: "0.20 ≤ 1.00 threshold · 4.80 cap left",
-        status: "PASS",
-        tone: "ok",
-      },
-      {
-        num: "05",
-        label: "Verdict & On-Chain Guard",
-        detail: "Executed via Horizon SDEX / Smart Account",
-        status: "SETTLED",
-        tone: "ok",
-      },
-    ],
-    summaryLabel: "Remaining 24h Smart Account Cap",
-    summaryValue: "4.80 / 5.00 USDC",
-    note: "All 5 checks passed. Verified Horizon SDEX quote (2.0183 XLM, 0.00% impact) and policy caps before settlement.",
+    tabLabel: "Approve",
+    eyebrow: "SDEX Swap · Clean",
+    amount: "0.20 USDC",
+    target: "→ XLM (Native Lumen)",
+    badgeText: "Approved",
+    badgeClass: "stamp-ok",
+    rowA: { label: "Counterparty risk", value: "Low · No clawback", tone: "ok" },
+    rowB: { label: "Slippage & quote", value: "0.00% impact", tone: "ok" },
+    rowC: { label: "24h limit left", value: "99.80 / 100 USDC", tone: "ok" },
+    floatingTitle: "Settled automatically",
+    floatingSubtitle: "Inside 1.00 USDC auto-threshold",
+    floatingCode: "check_auth(PASS)",
+    tone: "ok",
   },
   {
     id: "blocked",
-    tabLabel: "02 BLOCKED",
-    docNo: "GATE RECEIPT · SEND 10.00 USDC → CLAWBACK ISSUER",
-    title: "Clawback Issuer (GBHNGL…ZIW5)",
-    subtitle: "CLAWBACK_ASSET_BLOCKED & DAILY_CAP_EXCEEDED",
-    stampText: "BLOCKED",
-    stampClass: "stamp-reject",
-    steps: [
-      {
-        num: "01",
-        label: "Intent & Balance",
-        detail: "Send 10.00 USDC to Clawback Issuer",
-        status: "VALID",
-        tone: "ok",
-      },
-      {
-        num: "02",
-        label: "SDEX Quote & Slippage",
-        detail: "Direct SEP-41 transfer (no swap)",
-        status: "N/A",
-        tone: "ok",
-      },
-      {
-        num: "03",
-        label: "Counterparty Risk",
-        detail: "auth_clawback_enabled = true on issuer",
-        status: "CRITICAL",
-        tone: "reject",
-      },
-      {
-        num: "04",
-        label: "Policy & Daily Cap",
-        detail: "10.00 > 2.50 per-tx & 5.00 daily cap",
-        status: "VIOLATED",
-        tone: "reject",
-      },
-      {
-        num: "05",
-        label: "Verdict & On-Chain Guard",
-        detail: "Cancelled before signing · Target blocklisted",
-        status: "0.00 MOVED",
-        tone: "reject",
-      },
-    ],
-    summaryLabel: "Funds Protected",
-    summaryValue: "10.00 USDC SAVED",
-    note: "Blocked by CLAWBACK_ASSET_BLOCKED and DAILY_CAP_EXCEEDED before any Soroban transaction was signed.",
+    tabLabel: "Block",
+    eyebrow: "Transfer · High Risk",
+    amount: "10.00 USDC",
+    target: "→ Clawback Issuer (GDYD5D…)",
+    badgeText: "Blocked",
+    badgeClass: "stamp-reject",
+    rowA: {
+      label: "Issuer flag",
+      value: "AUTH_CLAWBACK_ENABLED",
+      tone: "reject",
+    },
+    rowB: { label: "Per-tx cap", value: "10.00 > 2.50 max", tone: "reject" },
+    rowC: { label: "Override allowed", value: "Never", tone: "reject" },
+    floatingTitle: "Stopped before signing",
+    floatingSubtitle: "0.00 USDC moved from Smart Account",
+    floatingCode: "verdict(REJECTED)",
+    tone: "reject",
   },
   {
     id: "human",
-    tabLabel: "03 HUMAN GATE",
-    docNo: "GATE RECEIPT · SEND 1.50 USDC → USDC ISSUER",
-    title: "USDC Issuer (GBBD47…LLA5)",
-    subtitle: "MEDIUM RISK · AUTH_REVOCABLE · > 1.00 USDC threshold",
-    stampText: "HUMAN GATE",
-    stampClass: "stamp-review",
-    steps: [
-      {
-        num: "01",
-        label: "Intent & Balance",
-        detail: "Send 1.50 USDC from Smart Account",
-        status: "VALID",
-        tone: "ok",
-      },
-      {
-        num: "02",
-        label: "SDEX Quote & Slippage",
-        detail: "Direct SEP-41 transfer (no swap)",
-        status: "N/A",
-        tone: "ok",
-      },
-      {
-        num: "03",
-        label: "Counterparty Risk",
-        detail: "MEDIUM RISK · AUTH_REVOCABLE flag on issuer",
-        status: "MEDIUM",
-        tone: "review",
-      },
-      {
-        num: "04",
-        label: "Policy & Daily Cap",
-        detail: "1.50 > 1.00 human-approval threshold",
-        status: "ESCALATE",
-        tone: "review",
-      },
-      {
-        num: "05",
-        label: "Verdict & On-Chain Guard",
-        detail: "Bound SHA-256 approvalDigest · 5m expiry",
-        status: "PAUSED",
-        tone: "review",
-      },
-    ],
-    summaryLabel: "Approval Digest",
-    summaryValue: "SHA-256 BOUND · 5M TTL",
-    note: "Execution paused. A human operator must sign off on the bound SHA-256 approvalDigest before the Smart Account releases funds.",
+    tabLabel: "Human Gate",
+    eyebrow: "Transfer · Review",
+    amount: "1.50 USDC",
+    target: "→ USDC Issuer (GBBD47…)",
+    badgeText: "Paused",
+    badgeClass: "stamp-review",
+    rowA: { label: "Auto-limit", value: "1.50 > 1.00 USDC", tone: "review" },
+    rowB: { label: "Issuer flag", value: "AUTH_REVOCABLE", tone: "review" },
+    rowC: { label: "Approval TTL", value: "300s SHA-256", tone: "review" },
+    floatingTitle: "Waiting for you",
+    floatingSubtitle: "Bound to exact transaction digest",
+    floatingCode: "approvalDigest(SHA-256)",
+    tone: "review",
   },
 ];
 
-function toneBadgeClass(tone: StepTone): string {
-  switch (tone) {
-    case "ok":
-      return "border-[var(--ok)]/30 bg-[var(--ok)]/10 text-[var(--ok)]";
-    case "reject":
-      return "border-[var(--reject)]/30 bg-[var(--reject)]/10 text-[var(--reject)]";
-    case "review":
-      return "border-[var(--review)]/30 bg-[var(--review)]/10 text-[var(--review)]";
-  }
-}
-
-function StepIcon({ tone }: { tone: StepTone }) {
+function StatusIcon({ tone }: { tone: StepTone }) {
   if (tone === "ok") {
     return <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />;
   }
@@ -204,129 +94,162 @@ function StepIcon({ tone }: { tone: StepTone }) {
   return <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--review)]" />;
 }
 
+function toneText(tone: StepTone): string {
+  if (tone === "ok") return "text-[var(--ok)]";
+  if (tone === "reject") return "text-[var(--reject)]";
+  return "text-[var(--review)]";
+}
+
+function toneDot(tone: StepTone): string {
+  if (tone === "ok") return "bg-[var(--ok)]";
+  if (tone === "reject") return "bg-[var(--reject)]";
+  return "bg-[var(--review)]";
+}
+
 export function HeroMemoArtifact() {
   const [activeIdx, setActiveIdx] = useState(0);
   const current = HERO_SCENARIOS[activeIdx];
 
   return (
     <div className="min-w-0">
-      {/* 3-Tab Switcher */}
-      <div
-        role="tablist"
-        aria-label="Inspect 5-step risk gate verdicts"
-        className="mb-3 grid grid-cols-3 gap-2"
-      >
-        {HERO_SCENARIOS.map((scen, idx) => {
-          const active = idx === activeIdx;
-          return (
-            <button
-              key={scen.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setActiveIdx(idx)}
-              className="group text-left"
-            >
-              <div
-                className={`h-[3px] w-full transition-colors ${
-                  active
-                    ? "bg-[var(--gold)]"
-                    : "bg-[var(--rule)] group-hover:bg-[var(--ink-faint)]"
-                }`}
-              />
-              <div
-                className={`mt-1.5 font-mono text-[10px] tracking-[0.12em] transition-colors ${
-                  active
-                    ? "font-semibold text-[var(--ink)]"
-                    : "text-[var(--ink-faint)] group-hover:text-[var(--ink)]"
-                }`}
-              >
-                {scen.tabLabel}
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {/* Sleek Obsidian Frame */}
+      <div className="relative overflow-hidden rounded-[28px] bg-[#141412] p-5 shadow-[0_28px_70px_-24px_rgba(20,20,18,0.42)] sm:p-7">
+        {/* Subtle champagne ambient light inside dark card */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-20 -top-20 h-60 w-60 rounded-full opacity-25 blur-3xl"
+          style={{
+            background:
+              "radial-gradient(circle, #B68D40 0%, transparent 70%)",
+          }}
+        />
 
-      {/* Tactile 5-Step Verification Checklist Card */}
-      <div className="paper-memo p-5 pt-8 sm:p-6 sm:pt-9">
-        <div className="flex flex-col gap-3 border-b border-[var(--rule)] pb-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--ink-faint)]">
-              {current.docNo}
-            </div>
-            <div className="mt-1 text-lg font-medium tracking-[-0.02em] text-[var(--ink)]">
-              {current.title}
-            </div>
-            <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-dim)]">
-              {current.subtitle}
-            </div>
+        {/* Top Bar: Status + Sliding Tab Switcher */}
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-2 text-xs text-white/70">
+            <span
+              className={`animate-soft-pulse h-2 w-2 rounded-full ${toneDot(current.tone)}`}
+            />
+            <span>Stellar Testnet</span>
           </div>
 
-          <div className="shrink-0 pt-1">
-            <span className={`verdict-stamp ${current.stampClass}`}>
-              {current.stampText}
-            </span>
+          <div
+            role="tablist"
+            aria-label="Preview gate outcomes"
+            className="inline-flex items-center gap-1 rounded-full bg-white/10 p-1 backdrop-blur"
+          >
+            {HERO_SCENARIOS.map((scen, idx) => {
+              const active = idx === activeIdx;
+              return (
+                <button
+                  key={scen.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveIdx(idx)}
+                  className={`relative rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                    active ? "text-[#141412]" : "text-white/70 hover:text-white"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="hero-verdict-pill"
+                      transition={{
+                        type: "spring",
+                        stiffness: 420,
+                        damping: 32,
+                      }}
+                      className="absolute inset-0 rounded-full bg-white shadow-sm"
+                    />
+                  )}
+                  <span className="relative z-10">{scen.tabLabel}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* 5-Step Verification Checklist */}
-        <div className="mt-4 space-y-2">
-          {current.steps.map((step) => (
-            <div
-              key={step.num}
-              className="flex items-center justify-between gap-3 border border-[var(--rule-soft)] bg-[var(--memo)]/90 px-3 py-2"
+        {/* Crisp Floating White Verdict Card */}
+        <div className="relative z-10 mt-6">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={current.id}
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.99 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className="rounded-2xl bg-white p-5 shadow-[0_12px_36px_-12px_rgba(0,0,0,0.28)] sm:p-6"
             >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <StepIcon tone={step.tone} />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[var(--ink)]">
-                    <span className="text-[var(--gold)]">{step.num}</span>
-                    <span>{step.label}</span>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-[var(--ink-faint)]">
+                    {current.eyebrow}
                   </div>
-                  <div className="truncate font-mono text-[10px] text-[var(--ink-dim)]">
-                    {step.detail}
+                  <div className="tabular-nums mt-1 text-3xl font-semibold tracking-[-0.03em] text-[#141412]">
+                    {current.amount}
                   </div>
                 </div>
+                <span className={`verdict-stamp ${current.badgeClass}`}>
+                  {current.badgeText}
+                </span>
               </div>
-              <span
-                className={`shrink-0 border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] ${toneBadgeClass(step.tone)}`}
-              >
-                {step.status}
-              </span>
-            </div>
-          ))}
-        </div>
 
-        {/* Summary Strip */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-y border-[var(--rule)] bg-[var(--memo-2)]/85 px-3 py-2 font-mono text-[11px]">
-          <span className="uppercase tracking-[0.08em] text-[var(--ink-faint)]">
-            {current.summaryLabel}
-          </span>
-          <span className="font-semibold text-[var(--gold)] tabular-nums">
-            {current.summaryValue}
-          </span>
-        </div>
+              <div className="mt-4 flex items-center justify-between gap-2 rounded-xl bg-[#F7F5F0] px-3.5 py-2.5 text-sm">
+                <span className="truncate font-medium text-[#141412]">
+                  {current.target}
+                </span>
+                <StatusIcon tone={current.tone} />
+              </div>
 
-        <p className="mt-3 text-xs leading-relaxed text-[var(--ink-dim)]">
-          {current.note}
-        </p>
+              <div className="mt-5 space-y-3 text-sm">
+                {[current.rowA, current.rowB, current.rowC].map((row) => (
+                  <div
+                    key={row.label}
+                    className="flex items-center justify-between gap-3 border-b border-black/[0.05] pb-2.5 last:border-b-0 last:pb-0"
+                  >
+                    <span className="text-[var(--ink-dim)]">{row.label}</span>
+                    <span
+                      className={`tabular-nums text-right font-mono text-xs font-medium ${toneText(row.tone)}`}
+                    >
+                      {row.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          </AnimatePresence>
 
-        {/* Smart Account Footer */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rule-soft)] pt-3 font-mono text-[10px] uppercase tracking-[0.1em]">
-          <span className="inline-flex items-center gap-1.5 text-[var(--ink-faint)]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
-            OZ SMART ACCOUNT · {truncateAddress(LIVE_SMART_ACCOUNT_ID, 6, 4)}
-          </span>
-          <a
-            href={stellarContractUrl(LIVE_SMART_ACCOUNT_ID)}
-            target="_blank"
-            rel="noreferrer"
-            className="link-editorial inline-flex items-center gap-1 font-semibold text-[var(--gold)]"
-          >
-            STELLAR EXPERT
-            <ExternalLink className="h-3 w-3" />
-          </a>
+          {/* Bottom Floating Receipt Pill */}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${current.id}-badge`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22, delay: 0.04 }}
+              className="mt-3.5 ml-auto flex max-w-[320px] flex-col rounded-2xl bg-white p-4 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.35)]"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#141412]">
+                <span className={`h-2 w-2 rounded-full ${toneDot(current.tone)}`} />
+                {current.floatingTitle}
+              </div>
+              <div className="mt-0.5 text-[12px] text-[var(--ink-dim)]">
+                {current.floatingSubtitle}
+              </div>
+              <div className="mt-2.5 flex items-center justify-between rounded-lg bg-[#F7F5F0] px-2.5 py-1.5 font-mono text-[11px] text-[#141412]">
+                <span>{current.floatingCode}</span>
+                <a
+                  href={stellarContractUrl(LIVE_SMART_ACCOUNT_ID)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center text-[var(--ink-dim)] transition hover:text-[#141412]"
+                  title="Inspect Smart Account on Stellar Expert"
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            </motion.div>
+          </AnimatePresence>
         </div>
       </div>
     </div>

@@ -1742,12 +1742,34 @@ export default function PolicyPage() {
                   )}
                 </span>
               </div>
-              <div className="mt-1.5 h-2 w-full bg-[var(--surface-2)]">
+              <div className="mt-1.5 h-2 w-full rounded-full bg-[var(--surface-2)]">
                 <div
-                  className="h-full bg-[var(--gold-fill)] transition-all"
+                  className="h-full rounded-full bg-[var(--gold-fill)] transition-all duration-300"
                   style={{ width: loading ? "0%" : `${spendPct}%` }}
                 />
               </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rule-soft)] pt-3">
+              <button
+                type="button"
+                onClick={() => handleRunAttackTest("overspend")}
+                disabled={Boolean(busyMap.overspend)}
+                className="btn-hairline py-1.5 px-3 text-xs"
+              >
+                {busyMap.overspend ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldAlert className="h-3.5 w-3.5 text-[var(--reject)]" />
+                )}
+                Try to bypass this
+              </button>
+              <Link
+                href="/judge"
+                className="link-editorial text-xs font-medium text-[var(--ink-dim)] hover:text-[var(--ink)]"
+              >
+                Open all 6 judge checks →
+              </Link>
             </div>
           </div>
         </div>

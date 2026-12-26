@@ -1,0 +1,55 @@
+# Previa
+
+> Pre-execution risk gate and Soroban-enforced spending guard for autonomous AI agents on Stellar.
+> Clean executes. Risky blocks. Uncertain waits for human approval.
+
+Status: Stellar Testnet live (Mainnet read-only Horizon/Soroban intel and SDEX reference quotes). Not third-party audited.
+
+## Key URLs (Web UI)
+
+- Landing: /
+- Zero-wallet Demo Sandbox (100.00 USDC daily cap): /demo
+- Judge Adversarial Verification Page: /judge
+- Sample Printable Receipt: /receipt/sample
+- Policy & Soroban SpendingLimit Guard: /policy
+- Decision Audit Log: /activity
+- Passkey / Freighter Onboarding: /login
+
+## Verified Stellar Testnet Contracts
+
+- Demo Smart Account (OZ v0.8.0, 100.00 USDC cap & balance): CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY
+- OZ SpendingLimit Policy: CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5
+- Custom Rust SwapGuardPolicy: CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L
+- Canonical Ed25519Verifier: CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4
+- Testnet Clawback Issuer (AUTH_CLAWBACK_ENABLED): GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD
+
+## Public API Endpoints (default http://localhost:4000)
+
+- GET  /api/health
+  Returns network mode, configured Smart Account ID, asset symbol, and agent public key.
+- GET  /api/stellar/spending-limit?smartAccountId=<C...>
+  Reads live Soroban SpendingLimit balance, ceiling, spent today, and remaining active cap.
+- GET  /api/stellar/balances?smartAccountId=<C...>
+  Reads live token balances for the Smart Account.
+- GET  /api/stellar/intel?target=<G...|C...|CODE:ISSUER>
+  Returns live Horizon flags, SEP-1 stellar.toml status, StellarExpert tags, and SDEX liquidity.
+- POST /api/transactions/quote
+  Previews a Horizon SDEX strict-send swap quote with exact bigint minDestAmountStroops.
+- POST /api/transactions/scan
+  Runs the deterministic 5-step gate (Intent & Balance -> Quote & Slippage -> Counterparty Risk -> Policy & Cap -> Verdict).
+  Returns one of: APPROVED / TX_CONFIRMED, REJECTED (no human override), or AWAITING_HUMAN_APPROVAL (SHA-256 approvalDigest, 300s TTL).
+  Set `autoExecute: false` to evaluate safely without moving funds.
+- POST /api/approvals/:id/decide
+  Approve or block an escalated transaction bound to the exact SHA-256 approvalDigest.
+- POST /api/stellar/enforce-demo
+  Runs live Soroban `__check_auth` negative tests (`overspend`, `admin_escalation`, `unauthorized_method`).
+- GET  /api/activity?limit=50
+  Lists recorded intents, verdicts, risk flags, and Stellar Explorer TX links.
+
+## Hard Invariants
+
+- Zero LLM in the authorization path. Deterministic code and Soroban __check_auth decide.
+- No short-circuit evaluation: all risk and policy rules run so every violation is reported.
+- Hard BLOCK rules cannot be overridden by human approval.
+- Default policy caps (Demo Sandbox): 100.00 USDC daily cap, 2.50 USDC per-tx max, 1.00 USDC auto-approval threshold, 2% max slippage.
+- Classic SDEX swaps currently settle via pathPaymentStrictSend on the facilitator after an OZ SpendingLimit-gated transfer; they do not yet invoke SwapGuardPolicy on-chain.

@@ -12,8 +12,8 @@ const VERIFIED_SETTLEMENT_TX =
 
 export function AppFooter() {
   return (
-    <footer className="mt-20 border-t border-[var(--rule)] bg-[var(--bg)]">
-      <div className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 lg:px-8">
+    <footer className="mt-24 border-t border-[var(--rule)] bg-[var(--memo)]">
+      <div className="mx-auto max-w-[1200px] px-4 py-14 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr]">
           {/* Col 1: Brand colophon */}
           <div className="max-w-sm">
@@ -23,11 +23,8 @@ export function AppFooter() {
                 alt="Previa"
                 className="h-7 w-7 rounded-full border border-[var(--rule)] object-cover"
               />
-              <span className="text-[16px] font-medium tracking-[-0.02em] text-[var(--ink)]">
-                Pre
-                <span className="font-serif italic text-[var(--gold)]">
-                  via
-                </span>
+              <span className="text-[16px] font-semibold tracking-[-0.03em] text-[var(--ink)]">
+                Previa
               </span>
             </div>
             <p className="mt-4 text-sm leading-relaxed text-[var(--ink-dim)]">
@@ -42,7 +39,7 @@ export function AppFooter() {
 
           {/* Col 2: WORKSPACES */}
           <div>
-            <h3 className="font-mono text-[0.7rem] font-semibold uppercase tracking-[0.16em] text-[var(--gold)]">
+            <h3 className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink)]">
               Workspaces
             </h3>
             <ul className="mt-4 space-y-2.5 text-sm text-[var(--ink-dim)]">
@@ -71,7 +68,7 @@ export function AppFooter() {
 
           {/* Col 3: STELLAR & SOROBAN */}
           <div>
-            <h3 className="font-mono text-[0.7rem] font-semibold uppercase tracking-[0.16em] text-[var(--gold)]">
+            <h3 className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink)]">
               Stellar &amp; Soroban
             </h3>
             <ul className="mt-4 space-y-2.5 text-sm text-[var(--ink-dim)]">
@@ -124,24 +121,24 @@ export function AppFooter() {
 
           {/* Col 4: REFERENCES */}
           <div>
-            <h3 className="font-mono text-[0.7rem] font-semibold uppercase tracking-[0.16em] text-[var(--gold)]">
+            <h3 className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink)]">
               References
             </h3>
             <ul className="mt-4 space-y-2.5 text-sm text-[var(--ink-dim)]">
               <li>
-                <Link href="/demo?scenario=A" className="link-editorial">
-                  Scenario A · Clean Swap
+                <Link href="/judge" className="link-editorial">
+                  For Judges (6 Live Checks)
                 </Link>
               </li>
               <li>
-                <Link href="/demo?scenario=B" className="link-editorial">
-                  Scenario B · Clawback Block
+                <Link href="/receipt/sample" className="link-editorial">
+                  Sample Printable Receipt
                 </Link>
               </li>
               <li>
-                <Link href="/demo?scenario=C" className="link-editorial">
-                  Scenario C · Human Gate
-                </Link>
+                <a href="/llms.txt" className="link-editorial">
+                  llms.txt for AI Agents
+                </a>
               </li>
               <li>
                 <a
@@ -157,9 +154,9 @@ export function AppFooter() {
           </div>
         </div>
 
-        <div className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--rule-soft)] pt-6 font-mono text-[11px] text-[var(--ink-faint)]">
-          <span>PREVIA · RISK GATE FOR AUTONOMOUS AGENTS</span>
-          <span>BONE PAPER EDITION · OPENZEPPELIN SMART ACCOUNTS V0.8.0</span>
+        <div className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--rule-soft)] pt-6 text-xs text-[var(--ink-faint)]">
+          <span>Previa · Risk gate for autonomous agents</span>
+          <span>OpenZeppelin Smart Accounts v0.8.0 · Stellar Testnet</span>
         </div>
       </div>
     </footer>

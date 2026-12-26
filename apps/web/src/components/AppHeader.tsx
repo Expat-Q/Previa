@@ -25,12 +25,14 @@ const PERSONAL_NAV_ITEMS = [
   { href: "/gate", label: "Gate" },
   { href: "/policy", label: "Policy & Guard" },
   { href: "/activity", label: "Activity" },
+  { href: "/judge", label: "Judges" },
 ] as const;
 
 const DEMO_NAV_ITEMS = [
   { href: "/demo", label: "Demo" },
   { href: "/policy", label: "Policy & Guard" },
   { href: "/activity", label: "Activity" },
+  { href: "/judge", label: "Judges" },
 ] as const;
 
 export function AppHeader() {
@@ -126,8 +128,8 @@ export function AppHeader() {
     <header className="sticky top-0 z-40 px-3 pt-3 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-[1280px]">
         <div
-          className="flex h-[56px] items-center justify-between gap-2 rounded-full border border-[var(--rule)] px-3.5 shadow-[0_10px_28px_-16px_rgba(28,26,22,0.22)] backdrop-blur-md sm:px-5"
-          style={{ backgroundColor: "rgba(252, 250, 244, 0.92)" }}
+          className="flex h-[58px] items-center justify-between gap-2 rounded-full border border-[var(--rule)] px-4 shadow-[0_2px_8px_rgba(20,20,18,0.03),0_12px_32px_-16px_rgba(20,20,18,0.12)] backdrop-blur-xl sm:px-5"
+          style={{ backgroundColor: "rgba(255, 255, 255, 0.86)" }}
         >
           {/* Wordmark */}
           <Link
@@ -139,9 +141,8 @@ export function AppHeader() {
               alt="Previa"
               className="h-7 w-7 rounded-full border border-[var(--rule)] object-cover transition group-hover:border-[var(--gold)]"
             />
-            <span className="text-[16px] font-medium tracking-[-0.02em] text-[var(--ink)]">
-              Pre
-              <span className="font-serif italic text-[var(--gold)]">via</span>
+            <span className="text-[16px] font-semibold tracking-[-0.03em] text-[var(--ink)]">
+              Previa
             </span>
           </Link>
 
@@ -157,9 +158,9 @@ export function AppHeader() {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`whitespace-nowrap rounded-full px-3.5 py-1.5 font-mono text-[0.72rem] uppercase tracking-[0.1em] transition ${
+                    className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium tracking-[-0.01em] transition-all duration-200 ${
                       isActive
-                        ? "bg-[var(--ink)] font-semibold text-[var(--memo)]"
+                        ? "bg-[var(--ink)] text-white shadow-sm"
                         : "text-[var(--ink-dim)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                     }`}
                   >

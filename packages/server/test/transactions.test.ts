@@ -500,7 +500,7 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
       policy: { dailyCapStroops: string; perTxCapStroops: string };
       spendingLimit: { onChainLimitStroops: string } | null;
     };
-    assert.equal(polBody.policy.dailyCapStroops, "50000000");
+    assert.equal(polBody.policy.dailyCapStroops, "1000000000");
 
     // Reject exceeding on-chain limit (50,000,000)
     const badPol = await fetch(`${baseUrl}/api/policy`, {
