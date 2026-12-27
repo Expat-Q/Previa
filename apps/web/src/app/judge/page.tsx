@@ -30,6 +30,8 @@ import {
 const CLAWBACK_ISSUER =
   "GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD";
 const USDC_ISSUER = STELLAR_TESTNET.USDC_ISSUER_PUBLIC_KEY;
+const CLEAN_TESTNET_PAYEE =
+  "GD6LH567OORQRM4QXF74IXBZL4PC2JWEA77OYYNGW2O4PEGO7B6R7YPK";
 
 type GateCheckId = "clawback" | "per_tx_cap" | "human_digest";
 
@@ -141,7 +143,7 @@ export default function JudgePage() {
             : {
                 ...base,
                 amountDecimal: "1.50",
-                destinationAddress: USDC_ISSUER,
+                destinationAddress: CLEAN_TESTNET_PAYEE,
               };
       const res = await api.scanTransaction(payload);
       setGateResults((prev) => ({ ...prev, [id]: res }));

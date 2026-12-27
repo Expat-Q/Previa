@@ -7,6 +7,9 @@ dist/
 data/
 packages/server/data/
 contracts/*/target/
+video/node_modules/
+video/out/
+docs/demo-assets/recordings/
 *.db
 *.db-shm
 *.db-wal

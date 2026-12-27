@@ -50,6 +50,8 @@ const CLAWBACK_TESTNET_ISSUER =
   "GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD";
 const AQUA_ISSUER = STELLAR_ASSETS.mainnet.AQUA.issuer!;
 const USDC_ISSUER = STELLAR_TESTNET.USDC_ISSUER_PUBLIC_KEY;
+const CLEAN_TESTNET_PAYEE =
+  "GD6LH567OORQRM4QXF74IXBZL4PC2JWEA77OYYNGW2O4PEGO7B6R7YPK";
 
 type FromAssetCode = "USDC" | "XLM" | "CUSTOM";
 type AssetCode = "USDC" | "XLM" | "AQUA" | "CUSTOM";
@@ -268,7 +270,7 @@ function GateWorkbenchInner({
     } else {
       setActionType("SEND");
       setFromAsset("USDC");
-      setRecipient(USDC_ISSUER);
+      setRecipient(CLEAN_TESTNET_PAYEE);
       setAmountDecimal("1.50");
     }
   }, []);
@@ -798,7 +800,7 @@ function GateWorkbenchInner({
               Scenario C · Human Approval
             </div>
             <div className="mt-0.5 text-xs font-medium text-[var(--ink)]">
-              Send 1.50 USDC → USDC Issuer (&gt; 1.00 gate)
+              Send 1.50 USDC → Verified Payee (&gt; 1.00 gate)
             </div>
           </button>
         </div>

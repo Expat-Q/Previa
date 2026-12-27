@@ -21,10 +21,10 @@
 ### Official Links & Verified Contracts
 
 * **Hackathon**: Stellar Hacks: Full Orbit (2026)
-* **Target Frontend Domain**: `https://expatq.previa.lol` *(local dev: `http://localhost:3005/demo`)*
+* **Live App**: [`https://previa.expatq.lol`](https://previa.expatq.lol) *(local dev: `http://localhost:3005/demo`)*
 * **Judge Verification Page**: `/judge` (6 live checks) · **`/llms.txt`** (AI agent integration spec) · **`/receipt/sample`** (printable audit receipt)
-* **Demo Video**: *Pending upload*
-* **Live Testnet Demo Smart Account (`100.00 USDC` cap & balance)**: [`CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY)
+* **Demo Video**: [Watch on 𝕏](https://x.com/ExpatQ3/status/2137107697396842819?WB=as7VphInujtV0w36qFo&s=20)
+* **Live Testnet Demo Smart Account (`100.00 USDC` cap / `105.00 USDC` balance)**: [`CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY)
 * **OpenZeppelin v0.8.0 `SpendingLimit` Policy**: [`CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5`](https://stellar.expert/explorer/testnet/contract/CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5)
 * **Custom Rust `SwapGuardPolicy` Contract**: [`CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L`](https://stellar.expert/explorer/testnet/contract/CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L)
 * **Canonical `Ed25519Verifier`**: [`CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4`](https://stellar.expert/explorer/testnet/contract/CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4)
@@ -213,7 +213,8 @@ Previa does not treat Stellar as a replaceable payment rail. **Remove Stellar an
 | OZ `SpendingLimit` Policy | `smartAccount.ts:422,892` | [`CC3CEY…NYPA5`](https://stellar.expert/explorer/testnet/contract/CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5) | Testnet | Verified |
 | Custom Rust `SwapGuardPolicy` | `contracts/swap-guard-policy/src/lib.rs` | [`CBJZAL…M7T5L`](https://stellar.expert/explorer/testnet/contract/CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L) · Deploy [`ee6c6159…88930`](https://stellar.expert/explorer/testnet/tx/ee6c6159e164147f49f629f4b190ea115c59f0b8155c15a9d2334477dff88930) · 8 snapshots | Testnet | Deployed (not yet called by classic SDEX path) |
 | Testnet Clawback Issuer | `stellarIntel.ts` / `riskEngine.ts` | [`GDYD5D…ULUYD`](https://stellar.expert/explorer/testnet/account/GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD) · Flag TX [`8b741086…b77578`](https://stellar.expert/explorer/testnet/tx/8b7410865ce466ea0b0491059cbc25cf07f7c5b749a9ea798d9d5edc2bb77578) | Testnet | Verified |
-| Demo Smart Account (`100.00 USDC`) | `.env` / `apps/web/src/lib/api.ts` | [`CATY2J…QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY) · Deploy [`7e2e385f…67872`](https://stellar.expert/explorer/testnet/tx/7e2e385f3b93a68101c61594d7195f1b375953f45aea2fb7b47b79c409767872) · Rule [`dca33e50…76ace`](https://stellar.expert/explorer/testnet/tx/dca33e503d2ca2d11b25a8dc0ad09bda34b18cafb56b009928ae64ea26a76ace) · Fund [`19a7cd44…10575`](https://stellar.expert/explorer/testnet/tx/19a7cd4423cf77441c73739a265d67b84768e7a878668b87fb9da469c7210575) | Testnet | Verified |
+| Demo Smart Account (`100.00 USDC` cap / `105.00 USDC` bal) | `.env` / `apps/web/src/lib/api.ts` | [`CATY2J…QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY) · Deploy [`7e2e385f…67872`](https://stellar.expert/explorer/testnet/tx/7e2e385f3b93a68101c61594d7195f1b375953f45aea2fb7b47b79c409767872) · Rule [`dca33e50…76ace`](https://stellar.expert/explorer/testnet/tx/dca33e503d2ca2d11b25a8dc0ad09bda34b18cafb56b009928ae64ea26a76ace) · Fund [`19a7cd44…10575`](https://stellar.expert/explorer/testnet/tx/19a7cd4423cf77441c73739a265d67b84768e7a878668b87fb9da469c7210575) · Top-up [`227614c2…dde07a`](https://stellar.expert/explorer/testnet/tx/227614c28b0539cdfdd84d32e9440c40167c3d38649365d32d31353509dde07a) | Testnet | Verified |
+| Live `/judge` Soroban `__check_auth` Refusals | `packages/stellar/src/smartAccount.ts:709` | `POST /api/stellar/enforce-demo` — `overspend`, `admin_escalation`, `unauthorized_method` all returned `REJECTED_ONCHAIN` (`HostError: Error(Auth, InvalidAction)`) | Testnet | Verified (`3/3` refused) |
 | Historical x402 Testnet Proofs | `packages/stellar/src/facilitator.ts` | [`31499e12…`](https://stellar.expert/explorer/testnet/tx/31499e126ed4822a30929a161aed3b6493908e9a7fe9aa32c78579da0e6fc0d5) · [`9710d6ca…`](https://stellar.expert/explorer/testnet/tx/9710d6ca20c51714ca6acc5cc19e518b6dedc3911cd5f1432283e54e642b78e1) · [`3ce04c89…`](https://stellar.expert/explorer/testnet/tx/3ce04c89ac3dcb0bca83a4142afd5084de0be0aa5ff46c77c3700cc220e1f313) | Testnet | Historical (prior x402 prototype) |
 | Offline Automated Test Suite | `package.json` workspaces | **86 passed / 0 failed / 86 total** (`shared` 7/7, `engine` 21/21, `server` 42/42, `benchmark` 4/4 via `npm test`; `stellar` offline 12/12 + 1 live suite skipped) | Offline | Verified passing |
 
@@ -240,7 +241,13 @@ Previa does not treat Stellar as a replaceable payment rail. **Remove Stellar an
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/judge.png" alt="Previa /judge page — Six ways to break Previa, all refused" width="900" />
+  <img src="docs/screenshots/judge.png" alt="Previa /judge page — All 6 checks refused on-chain and in code" width="900" />
+</p>
+<p align="center">
+  <sub>Verified <code>/judge</code> run: 3/3 pre-execution policy gates (<code>REJECTED</code>, <code>REJECTED</code>, <code>AWAITING_HUMAN_APPROVAL</code>) + 3/3 live Soroban <code>__check_auth</code> refusals (<code>HostError: Error(Auth, InvalidAction)</code>).</sub>
+</p>
+<p align="center">
+  <img src="docs/screenshots/scenario-c-human.png" alt="Previa Scenario C — Human Approval Gate (AWAITING_HUMAN_APPROVAL)" width="900" />
 </p>
 <p align="center">
   <img src="docs/screenshots/receipt.png" alt="Previa standalone printable receipt" width="760" />
@@ -284,6 +291,8 @@ Read-only check against the running API:
 ```bash
 curl -s http://localhost:4000/api/stellar/spending-limit
 ```
+
+> **Production env vars (`NODE_ENV=production`):** Set `CORS_ORIGIN=https://previa.expatq.lol` (required — production disables CORS unless explicitly allowlisted) and `OPERATOR_API_KEY=<strong-random-secret>` to lock down operator policy endpoints. Attach a persistent disk for `DATABASE_PATH` so SQLite state survives redeploys.
 
 ---
 
