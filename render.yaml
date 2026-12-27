@@ -1,0 +1,56 @@
+services:
+  - type: web
+    name: previa-api
+    runtime: node
+    plan: starter
+    region: oregon
+    buildCommand: npm install && npm --workspace=@evidencebudget/shared run build && npm --workspace=@evidencebudget/engine run build && npm --workspace=@evidencebudget/stellar run build && npm --workspace=@evidencebudget/benchmark run build && npm --workspace=@evidencebudget/server run build
+    startCommand: npm --workspace=@evidencebudget/server run start
+    healthCheckPath: /api/health
+    disk:
+      name: previa-sqlite
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.19.0
+      - key: PORT
+        value: 4000
+      - key: DATABASE_PATH
+        value: /var/data/evidencebudget.db
+      - key: CORS_ORIGIN
+        value: https://previa.expatq.lol
+      - key: OPERATOR_API_KEY
+        generateValue: true
+      - key: RATE_LIMIT_MAX
+        value: 30
+      - key: STELLAR_NETWORK
+        value: stellar:testnet
+      - key: STELLAR_RPC_URL
+        value: https://soroban-testnet.stellar.org
+      - key: STELLAR_HORIZON_URL
+        value: https://horizon-testnet.stellar.org
+      - key: PAYMENT_ASSET_CONTRACT_ID
+        value: CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
+      - key: PAYMENT_ASSET_SYMBOL
+        value: USDC
+      - key: SMART_ACCOUNT_ID
+        value: CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY
+      - key: SMART_ACCOUNT_RULE_ID
+        value: 1
+      - key: FACILITATOR_MAX_FEE_STROOPS
+        value: 10000000
+      - key: AGENT_SIGNER_SECRET
+        sync: false
+      - key: FACILITATOR_SIGNER_SECRET
+        sync: false
+      - key: PROVIDER_PAYEE_ADDRESS
+        value: GD6LH567OORQRM4QXF74IXBZL4PC2JWEA77OYYNGW2O4PEGO7B6R7YPK
+      - key: LLM_PROVIDER
+        value: groq
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: openai/gpt-oss-20b
