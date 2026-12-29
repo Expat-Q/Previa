@@ -7,6 +7,7 @@ import express, {
   type Response,
 } from "express";
 import cors from "cors";
+import { Asset } from "@stellar/stellar-sdk";
 import {
   PolicyConfigUpdateSchema,
   STELLAR_TESTNET,
@@ -1390,45 +1391,106 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       process.env.STELLAR_RPC_URL?.trim() ??
       STELLAR_TESTNET.RPC_URL;
 
+    const AQUA_TESTNET_SAC =
+      "CDNVQW44C3HALYNVQ4SOBXY5EWYTGVYXX6JPESOLQDABJI5FC5LTRRUE";
+
     try {
-      const [usdcStroops, xlmStroops, aquaStroops] = await Promise.all([
-        getTokenBalance(
-          STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-          targetSmartAccountId,
-          { rpcUrl },
-        ).catch(() => 0n),
-        getTokenBalance(
-          STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
-          targetSmartAccountId,
-          { rpcUrl },
-        ).catch(() => 0n),
-        getTokenBalance(
-          "CDNVQW44C3HALYNVQ4SOBXY5EWYTGVYXX6JPESOLQDABJI5FC5LTRRUE",
-          targetSmartAccountId,
-          { rpcUrl },
-        ).catch(() => 0n),
-      ]);
+      const [usdcStroops, xlmStroops, aquaStroops, expertRes] =
+        await Promise.all([
+          getTokenBalance(
+            STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
+            targetSmartAccountId,
+            { rpcUrl },
+          ).catch(() => 0n),
+          getTokenBalance(
+            STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
+            targetSmartAccountId,
+            { rpcUrl },
+          ).catch(() => 0n),
+          getTokenBalance(AQUA_TESTNET_SAC, targetSmartAccountId, {
+            rpcUrl,
+          }).catch(() => 0n),
+          fetch(
+            `https://api.stellar.expert/explorer/testnet/contract/${targetSmartAccountId}/value`,
+            { signal: AbortSignal.timeout(4000) },
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+        ]);
+
+      const balances: Array<{
+        code: string;
+        sacContractId: string;
+        balanceStroops: string;
+      }> = [
+        {
+          code: "USDC",
+          sacContractId: STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
+          balanceStroops: usdcStroops.toString(),
+        },
+        {
+          code: "XLM",
+          sacContractId: STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
+          balanceStroops: xlmStroops.toString(),
+        },
+        {
+          code: "AQUA",
+          sacContractId: AQUA_TESTNET_SAC,
+          balanceStroops: aquaStroops.toString(),
+        },
+      ];
+
+      const seenContracts = new Set(balances.map((b) => b.sacContractId));
+      const expertBalances = (
+        expertRes as {
+          balances?: Array<{ asset?: string; balance?: string | number }>;
+        } | null
+      )?.balances;
+
+      if (Array.isArray(expertBalances)) {
+        for (const item of expertBalances) {
+          const rawAsset = typeof item.asset === "string" ? item.asset : "";
+          const rawBal = item.balance != null ? String(item.balance) : "0";
+          if (!rawAsset || rawAsset === "XLM" || rawBal === "0") continue;
+
+          const parts = rawAsset.split("-");
+          if (parts.length >= 2) {
+            const code = parts[0];
+            const issuer = parts[1];
+            if (/^G[A-Z2-7]{55}$/.test(issuer)) {
+              try {
+                const sacContractId = new Asset(code, issuer).contractId(
+                  STELLAR_TESTNET.NETWORK_PASSPHRASE,
+                );
+                if (!seenContracts.has(sacContractId)) {
+                  seenContracts.add(sacContractId);
+                  balances.push({
+                    code,
+                    sacContractId,
+                    balanceStroops: rawBal,
+                  });
+                }
+              } catch {
+                // ignore malformed asset code/issuer
+              }
+            }
+          } else if (
+            /^C[A-Z2-7]{55}$/.test(rawAsset) &&
+            !seenContracts.has(rawAsset)
+          ) {
+            seenContracts.add(rawAsset);
+            balances.push({
+              code: rawAsset.slice(0, 6),
+              sacContractId: rawAsset,
+              balanceStroops: rawBal,
+            });
+          }
+        }
+      }
 
       res.json({
         smartAccountId: targetSmartAccountId,
-        balances: [
-          {
-            code: "USDC",
-            sacContractId: STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-            balanceStroops: usdcStroops.toString(),
-          },
-          {
-            code: "XLM",
-            sacContractId: STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
-            balanceStroops: xlmStroops.toString(),
-          },
-          {
-            code: "AQUA",
-            sacContractId:
-              "CDNVQW44C3HALYNVQ4SOBXY5EWYTGVYXX6JPESOLQDABJI5FC5LTRRUE",
-            balanceStroops: aquaStroops.toString(),
-          },
-        ],
+        balances,
       });
     } catch (err) {
       res.status(502).json({
