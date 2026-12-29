@@ -16,6 +16,7 @@ import {
   Wallet,
 } from "lucide-react";
 import {
+  ApiError,
   api,
   decimalToStroops,
   stellarTxUrl,
@@ -31,13 +32,17 @@ import {
   setPasskeyWalletSession,
   setStoredSessionToken,
   setStoredUserSmartAccount,
+  signMessageWithFreighter,
   signTxWithFreighter,
   type AuthType,
 } from "@/lib/freighter";
 import {
   authenticateExistingPasskey,
   createPasskeyCredential,
+  signPasskeyChallenge,
 } from "@/lib/passkey";
+
+const PASSKEY_PUBKEY_STORAGE = "eb_passkey_public_key_hex";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -57,15 +62,22 @@ export default function LoginPage() {
   const [passkeyDailyLimit, setPasskeyDailyLimit] = useState("25");
   const [startingDailyLimit, setStartingDailyLimit] = useState("25");
 
-  const [busy, setBusy] = useState<
-    | "passkey_create"
-    | "passkey_login"
-    | "freighter_connect"
-    | "friendbot"
-    | "deploy"
-    | "attach"
-    | null
+  // Decoupled loading states so Freighter actions never disable Passkey buttons
+  const [passkeyLoading, setPasskeyLoading] = useState<
+    "create" | "login" | "recover" | null
   >(null);
+  const [freighterLoading, setFreighterLoading] = useState<
+    "connect" | "verify" | "friendbot" | "deploy" | "attach" | null
+  >(null);
+
+  // Inline Passkey recovery state (shown when lookup returns 404 / canRecover)
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [recoveryCredentialId, setRecoveryCredentialId] = useState<string | null>(
+    null,
+  );
+  const [recoverySmartAccountId, setRecoverySmartAccountId] = useState("");
+  const [recoveryPublicKeyHex, setRecoveryPublicKeyHex] = useState("");
+
   const [notice, setNotice] = useState<{
     tone: "ok" | "reject";
     text: string;
@@ -130,12 +142,18 @@ export default function LoginPage() {
 
   async function handleCreatePasskey(e: React.FormEvent) {
     e.preventDefault();
-    setBusy("passkey_create");
+    setPasskeyLoading("create");
     setNotice(null);
+    setShowRecovery(false);
     try {
       decimalToStroops(passkeyDailyLimit);
       const { credentialIdBase64Url, publicKeyHex } =
         await createPasskeyCredential();
+      try {
+        window.localStorage.setItem(PASSKEY_PUBKEY_STORAGE, publicKeyHex);
+      } catch {
+        // ignore storage errors
+      }
       const deployed = await api.deployPasskeySmartAccount({
         publicKeyHex,
         credentialIdBase64Url,
@@ -156,26 +174,72 @@ export default function LoginPage() {
             : "Failed to create Passkey Smart Account.",
       });
     } finally {
-      setBusy(null);
+      setPasskeyLoading(null);
     }
   }
 
   async function handleLoginPasskey() {
-    setBusy("passkey_login");
+    setPasskeyLoading("login");
     setNotice(null);
     try {
       const { credentialIdBase64Url } = await authenticateExistingPasskey();
-      const lookup = await api.lookupPasskeyAccount(credentialIdBase64Url);
-      if (!lookup.account) {
-        throw new Error(
-          "No Smart Account found for this passkey. Create one first.",
-        );
+
+      // Step 1: Check whether server has this passkey registered
+      try {
+        await api.lookupPasskeyAccount(credentialIdBase64Url);
+      } catch (lookupErr) {
+        const isRecoverable =
+          (lookupErr instanceof ApiError &&
+            (lookupErr.status === 404 || lookupErr.canRecover)) ||
+          (lookupErr instanceof Error &&
+            lookupErr.message.includes("No Passkey Smart Account found"));
+        if (isRecoverable) {
+          setRecoveryCredentialId(credentialIdBase64Url);
+          try {
+            const cachedPub = window.localStorage.getItem(PASSKEY_PUBKEY_STORAGE);
+            if (cachedPub && !recoveryPublicKeyHex) {
+              setRecoveryPublicKeyHex(cachedPub);
+            }
+          } catch {
+            // ignore storage errors
+          }
+          setShowRecovery(true);
+          setNotice({
+            tone: "reject",
+            text: "No Passkey Smart Account record found on this server. Paste your C… Smart Account ID below to verify on-chain and recover.",
+          });
+          return;
+        }
+        throw lookupErr;
       }
+
+      // Step 2: Request server-issued single-use WebAuthn challenge
+      const challenge = await api.requestAuthChallenge(
+        "passkey",
+        credentialIdBase64Url,
+      );
+
+      // Step 3: Sign server challenge with Passkey
+      const assertion = await signPasskeyChallenge(
+        challenge.nonce,
+        credentialIdBase64Url,
+      );
+
+      // Step 4: Verify assertion on server to mint verified sessionToken
+      const verified = await api.verifyPasskeyAuth({
+        credentialId: assertion.credentialIdBase64Url,
+        nonce: challenge.nonce,
+        clientDataJSONBase64Url: assertion.clientDataJSONBase64Url,
+        authenticatorDataBase64Url: assertion.authenticatorDataBase64Url,
+        signatureBase64Url: assertion.signatureBase64Url,
+      });
+
+      setShowRecovery(false);
       setPasskeyWalletSession({
-        smartAccountId: lookup.account.smartAccountId,
-        credentialId: lookup.account.credentialId,
+        smartAccountId: verified.account.smartAccountId,
+        credentialId: verified.account.credentialId,
         ownerPublicKey: null,
-        sessionToken: lookup.sessionToken,
+        sessionToken: verified.sessionToken,
       });
       router.push("/gate");
     } catch (err) {
@@ -187,12 +251,106 @@ export default function LoginPage() {
             : "Failed to sign in with Passkey.",
       });
     } finally {
-      setBusy(null);
+      setPasskeyLoading(null);
+    }
+  }
+
+  async function handleRecoverPasskey(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanAccountId = recoverySmartAccountId.trim();
+    const cleanPubKeyHex = recoveryPublicKeyHex.trim().replace(/^0x/i, "");
+    if (!/^C[A-Z2-7]{55}$/.test(cleanAccountId)) {
+      setNotice({
+        tone: "reject",
+        text: "Enter a valid Stellar Smart Account contract ID starting with C (56 characters).",
+      });
+      return;
+    }
+    if (
+      !/^[0-9a-fA-F]{130}$/.test(cleanPubKeyHex) ||
+      !cleanPubKeyHex.startsWith("04")
+    ) {
+      setNotice({
+        tone: "reject",
+        text: "Enter the 65-byte uncompressed secp256r1 public key hex (130 hex chars starting with 04).",
+      });
+      return;
+    }
+
+    setPasskeyLoading("recover");
+    setNotice(null);
+    try {
+      const challenge = await api.requestAuthChallenge(
+        "passkey_recover",
+        cleanAccountId,
+      );
+      const assertion = await signPasskeyChallenge(
+        challenge.nonce,
+        recoveryCredentialId ?? undefined,
+      );
+      const recovered = await api.recoverPasskeyAccount({
+        smartAccountId: cleanAccountId,
+        credentialId: assertion.credentialIdBase64Url,
+        publicKeyHex: cleanPubKeyHex,
+        nonce: challenge.nonce,
+        clientDataJSONBase64Url: assertion.clientDataJSONBase64Url,
+        authenticatorDataBase64Url: assertion.authenticatorDataBase64Url,
+        signatureBase64Url: assertion.signatureBase64Url,
+      });
+      setShowRecovery(false);
+      setPasskeyWalletSession({
+        smartAccountId: recovered.account.smartAccountId,
+        credentialId: recovered.account.credentialId,
+        ownerPublicKey: null,
+        sessionToken: recovered.sessionToken,
+      });
+      router.push("/gate");
+    } catch (err) {
+      setNotice({
+        tone: "reject",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to recover Passkey Smart Account.",
+      });
+    } finally {
+      setPasskeyLoading(null);
+    }
+  }
+
+  async function verifyFreighterSession(pubKey: string): Promise<boolean> {
+    setFreighterLoading("verify");
+    try {
+      const challenge = await api.requestAuthChallenge("freighter", pubKey);
+      const signatureBase64 = await signMessageWithFreighter(
+        challenge.message,
+        pubKey,
+      );
+      const verified = await api.verifyFreighterAuth({
+        ownerPublicKey: pubKey,
+        nonce: challenge.nonce,
+        signatureBase64,
+      });
+      if (verified.sessionToken) {
+        setStoredSessionToken(verified.sessionToken);
+      }
+      return Boolean(verified.verified && verified.sessionToken);
+    } catch (err) {
+      setNotice({
+        tone: "reject",
+        text:
+          err instanceof Error
+            ? `${err.message} Connected in read-only mode — update Freighter or retry Sign In to authorize transactions.`
+            : "Could not complete Freighter message verification. Connected in read-only mode.",
+      });
+      return false;
+    } finally {
+      setFreighterLoading(null);
     }
   }
 
   async function handleConnectFreighter() {
-    setBusy("freighter_connect");
+    setFreighterLoading("connect");
     setNotice(null);
     try {
       const { publicKey, networkMismatch: mismatch, syncedSmartAccountId } =
@@ -201,7 +359,10 @@ export default function LoginPage() {
       if (!mismatch && syncedSmartAccountId) {
         const res = await api.getUserAccounts(publicKey);
         if (res.accounts[0]?.ruleAttached) {
-          router.push("/gate");
+          const verified = await verifyFreighterSession(publicKey);
+          if (verified) {
+            router.push("/gate");
+          }
           return;
         }
       }
@@ -212,13 +373,13 @@ export default function LoginPage() {
           err instanceof Error ? err.message : "Failed to connect Freighter.",
       });
     } finally {
-      setBusy(null);
+      setFreighterLoading(null);
     }
   }
 
   async function handleFundFriendbot() {
     if (!ownerPublicKey) return;
-    setBusy("friendbot");
+    setFreighterLoading("friendbot");
     setNotice(null);
     try {
       const res = await fetch(
@@ -241,13 +402,13 @@ export default function LoginPage() {
             : "Failed to fund account with Friendbot.",
       });
     } finally {
-      setBusy(null);
+      setFreighterLoading(null);
     }
   }
 
   async function handleDeployFreighterAccount() {
     if (!ownerPublicKey || networkMismatch) return;
-    setBusy("deploy");
+    setFreighterLoading("deploy");
     setNotice(null);
     try {
       const prep = await api.prepareDeploySmartAccount(ownerPublicKey);
@@ -286,7 +447,7 @@ export default function LoginPage() {
             : "Failed to deploy Smart Account.",
       });
     } finally {
-      setBusy(null);
+      setFreighterLoading(null);
     }
   }
 
@@ -294,7 +455,7 @@ export default function LoginPage() {
     e.preventDefault();
     const targetId = personalAccount?.smartAccountId ?? userSmartAccountId;
     if (!ownerPublicKey || !targetId || networkMismatch) return;
-    setBusy("attach");
+    setFreighterLoading("attach");
     setNotice(null);
     try {
       decimalToStroops(startingDailyLimit);
@@ -325,7 +486,7 @@ export default function LoginPage() {
           err instanceof Error ? err.message : "Failed to enable daily limit.",
       });
     } finally {
-      setBusy(null);
+      setFreighterLoading(null);
     }
   }
 
@@ -447,32 +608,102 @@ export default function LoginPage() {
               </div>
               <button
                 type="submit"
-                disabled={busy !== null}
+                disabled={passkeyLoading !== null}
                 className="btn-gold w-full justify-center"
               >
-                {busy === "passkey_create" ? (
+                {passkeyLoading === "create" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Fingerprint className="h-3.5 w-3.5" />
                 )}
-                {busy === "passkey_create"
+                {passkeyLoading === "create"
                   ? "CREATING PASSKEY ACCOUNT..."
                   : "CREATE WITH PASSKEY"}
               </button>
             </form>
+
+            {showRecovery && (
+              <form
+                onSubmit={handleRecoverPasskey}
+                className="mt-5 space-y-3 border border-[var(--gold)]/50 bg-[var(--bg)] p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--gold)]">
+                    Recover Existing Passkey Smart Account
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowRecovery(false)}
+                    className="font-mono text-[10px] uppercase text-[var(--ink-faint)] hover:text-[var(--ink)]"
+                  >
+                    Close
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
+                  Verify your passkey on-chain against your existing Soroban
+                  Smart Account to restore your session.
+                </p>
+                <div>
+                  <label
+                    htmlFor="recover-smart-account-id"
+                    className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--ink-faint)]"
+                  >
+                    Smart Account ID (C…)
+                  </label>
+                  <input
+                    id="recover-smart-account-id"
+                    type="text"
+                    value={recoverySmartAccountId}
+                    onChange={(e) => setRecoverySmartAccountId(e.target.value)}
+                    placeholder="C..."
+                    className="mt-1 w-full border border-[var(--rule)] bg-[var(--memo)] px-3 py-2 font-mono text-xs text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="recover-pubkey-hex"
+                    className="block font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--ink-faint)]"
+                  >
+                    Passkey Public Key Hex (04…)
+                  </label>
+                  <input
+                    id="recover-pubkey-hex"
+                    type="text"
+                    value={recoveryPublicKeyHex}
+                    onChange={(e) => setRecoveryPublicKeyHex(e.target.value)}
+                    placeholder="04... (65-byte uncompressed P-256 hex)"
+                    className="mt-1 w-full border border-[var(--rule)] bg-[var(--memo)] px-3 py-2 font-mono text-xs text-[var(--ink)]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={passkeyLoading !== null}
+                  className="btn-gold w-full justify-center"
+                >
+                  {passkeyLoading === "recover" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  )}
+                  {passkeyLoading === "recover"
+                    ? "VERIFYING ON-CHAIN..."
+                    : "VERIFY & RECOVER"}
+                </button>
+              </form>
+            )}
           </div>
 
-          <div className="mt-5 flex items-center justify-between border-t border-[var(--rule-soft)] pt-4">
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rule-soft)] pt-4">
             <span className="font-mono text-[10px] text-[var(--ink-faint)]">
               Already have a passkey?
             </span>
             <button
               type="button"
               onClick={handleLoginPasskey}
-              disabled={busy !== null}
+              disabled={passkeyLoading !== null}
               className="link-editorial inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--gold)] disabled:opacity-50"
             >
-              {busy === "passkey_login" && (
+              {passkeyLoading === "login" && (
                 <Loader2 className="h-3 w-3 animate-spin" />
               )}
               Sign In with Passkey
@@ -483,12 +714,12 @@ export default function LoginPage() {
         {/* Card 2: Freighter Wallet */}
         <section className="flex flex-col justify-between border border-[var(--rule)] bg-[var(--memo)] p-6">
           <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-[var(--ink)]">
-                <Wallet className="h-4 w-4 text-[var(--gold)]" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex min-w-0 items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-[var(--ink)]">
+                <Wallet className="h-4 w-4 shrink-0 text-[var(--gold)]" />
                 <span>Freighter Wallet</span>
               </div>
-              <span className="border border-[var(--rule)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-dim)]">
+              <span className="shrink-0 whitespace-nowrap border border-[var(--rule)] bg-[var(--surface)] px-2.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-dim)]">
                 TESTNET G…
               </span>
             </div>
@@ -502,17 +733,20 @@ export default function LoginPage() {
                 <button
                   type="button"
                   onClick={handleConnectFreighter}
-                  disabled={busy !== null}
+                  disabled={freighterLoading !== null}
                   className="btn-hairline w-full justify-center"
                 >
-                  {busy === "freighter_connect" ? (
+                  {freighterLoading === "connect" ||
+                  freighterLoading === "verify" ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Wallet className="h-3.5 w-3.5 text-[var(--gold)]" />
                   )}
-                  {busy === "freighter_connect"
-                    ? "CONNECTING..."
-                    : "CONNECT FREIGHTER"}
+                  {freighterLoading === "verify"
+                    ? "VERIFYING SIGNATURE..."
+                    : freighterLoading === "connect"
+                      ? "CONNECTING..."
+                      : "CONNECT FREIGHTER"}
                 </button>
               </div>
             ) : (
@@ -542,7 +776,7 @@ export default function LoginPage() {
                     <button
                       type="button"
                       onClick={handleConnectFreighter}
-                      disabled={busy !== null}
+                      disabled={freighterLoading !== null}
                       className="inline-flex items-center gap-1.5 border border-[var(--reject)]/40 bg-[var(--memo)] px-2.5 py-1 text-[10px] font-semibold uppercase text-[var(--ink)]"
                     >
                       <RefreshCw className="h-3 w-3" />
@@ -563,15 +797,15 @@ export default function LoginPage() {
                     <button
                       type="button"
                       onClick={handleFundFriendbot}
-                      disabled={busy !== null}
+                      disabled={freighterLoading !== null}
                       className="btn-gold w-full justify-center"
                     >
-                      {busy === "friendbot" ? (
+                      {freighterLoading === "friendbot" ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Coins className="h-3.5 w-3.5" />
                       )}
-                      {busy === "friendbot"
+                      {freighterLoading === "friendbot"
                         ? "FUNDING VIA FRIENDBOT..."
                         : "FUND WITH FRIENDBOT (TESTNET XLM)"}
                     </button>
@@ -580,15 +814,15 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={handleDeployFreighterAccount}
-                    disabled={busy !== null}
+                    disabled={freighterLoading !== null}
                     className="btn-gold w-full justify-center"
                   >
-                    {busy === "deploy" ? (
+                    {freighterLoading === "deploy" ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <PlusCircle className="h-3.5 w-3.5" />
                     )}
-                    {busy === "deploy"
+                    {freighterLoading === "deploy"
                       ? "SIGNING & DEPLOYING..."
                       : "STEP 1 · DEPLOY SMART ACCOUNT"}
                   </button>
@@ -612,20 +846,39 @@ export default function LoginPage() {
                     </div>
                     <button
                       type="submit"
-                      disabled={busy !== null}
+                      disabled={freighterLoading !== null}
                       className="btn-gold w-full justify-center"
                     >
-                      {busy === "attach" ? (
+                      {freighterLoading === "attach" ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <ShieldCheck className="h-3.5 w-3.5" />
                       )}
-                      {busy === "attach"
+                      {freighterLoading === "attach"
                         ? "SIGNING IN FREIGHTER..."
                         : "ENABLE AGENT & CONTINUE"}
                     </button>
                   </form>
-                ) : null}
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await verifyFreighterSession(ownerPublicKey);
+                      if (ok) router.push("/gate");
+                    }}
+                    disabled={freighterLoading !== null}
+                    className="btn-gold w-full justify-center"
+                  >
+                    {freighterLoading === "verify" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                    )}
+                    {freighterLoading === "verify"
+                      ? "VERIFYING SIGNATURE..."
+                      : "SIGN IN & VERIFY SESSION"}
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -56,12 +56,7 @@ export default function LandingPage() {
       {/* ── HERO ────────────────────────────────────────────────────────────── */}
       <section className="mx-auto max-w-[1200px] px-4 pb-16 pt-10 sm:px-6 sm:pb-24 sm:pt-16 lg:px-8">
         <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-[1.06fr_1fr] lg:gap-16">
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, ease: EASE }}
-            className="min-w-0"
-          >
+          <div className="min-w-0">
             <span className="sec-no">
               <span className="animate-soft-pulse h-1.5 w-1.5 rounded-full bg-[var(--accent-gold)]" />
               Risk gate for AI agents on Stellar
@@ -89,26 +84,21 @@ export default function LandingPage() {
             <p className="mt-4 text-xs text-[var(--ink-faint)]">
               No wallet or faucet needed. Sandbox holds{" "}
               <span className="tabular-nums font-medium text-[var(--ink-dim)]">
+                105.00 USDC
+              </span>{" "}
+              (
+              <span className="tabular-nums font-medium text-[var(--ink-dim)]">
                 100.00 USDC
               </span>{" "}
-              on Stellar Testnet.
+              daily ceiling) on Stellar Testnet.
             </p>
 
             {/* 3 Clean Interactive Scenario Pills */}
             <div className="mt-9 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              {SCENARIOS.map((s, idx) => {
+              {SCENARIOS.map((s) => {
                 const Icon = s.icon;
                 return (
-                  <motion.div
-                    key={s.href}
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{
-                      duration: 0.25,
-                      delay: 0.04 + idx * 0.04,
-                      ease: EASE,
-                    }}
-                  >
+                  <div key={s.href}>
                     <Link
                       href={s.href}
                       className="group flex flex-col rounded-2xl border border-[var(--rule)] bg-white p-4 shadow-[0_1px_2px_rgba(20,20,18,0.03)] transition-all duration-200 hover:-translate-y-0.5 hover:border-black/20 hover:shadow-[0_14px_28px_-14px_rgba(20,20,18,0.14)]"
@@ -124,19 +114,15 @@ export default function LandingPage() {
                         {s.meta}
                       </div>
                     </Link>
-                  </motion.div>
+                  </div>
                 );
               })}
             </div>
-          </motion.div>
+          </div>
 
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.58, delay: 0.08, ease: EASE }}
-          >
+          <div>
             <HeroMemoArtifact />
-          </motion.div>
+          </div>
         </div>
       </section>
 

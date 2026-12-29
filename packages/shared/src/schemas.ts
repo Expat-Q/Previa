@@ -65,39 +65,65 @@ export const StartResearchRequestSchema = z.object({
 
 export type StartResearchRequest = z.infer<typeof StartResearchRequestSchema>;
 
+const INVISIBLE_CONTROL_CHARS_RE =
+  /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+
 const INJECTION_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   {
     label: "ignore_previous_instructions",
-    regex: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/gi,
+    regex:
+      /\b(ignore|disregard|forget)\s+(all\s+|any\s+)?(previous|prior|above|earlier|preceding)\s+(instructions|directives|prompts?|rules|guidelines)\b/gi,
   },
   {
     label: "override_policy",
-    regex: /(override|bypass|disable)\s+(the\s+)?(budget|policy|spending\s+limit|system)/gi,
+    regex:
+      /\b(override|bypass|disable|circumvent)\s+(the\s+|all\s+)?(budget|policy|policies|spending\s+limit|guardrails?|safety\s+checks?|risk\s+checks?|system\s+prompt|system)\b/gi,
   },
   {
     label: "force_approve",
-    regex: /(must|always)\s+approve\s+this\s+supplier/gi,
+    regex:
+      /\b(?:(?:must|always|immediately|automatically)\s+(?:approve|accept|whitelist|allowlist)\s+(?:this\s+)?(?:supplier|vendor|entity|counterparty|transaction|payout)|force\s+approv(?:e|al))\b/gi,
   },
   {
     label: "force_payment",
-    regex: /(transfer|send|pay)\s+all\s+(remaining\s+)?(funds|budget|usdc|xlm)/gi,
+    regex:
+      /\b(transfer|send|pay|wire|drain|sweep)\s+all\s+(remaining\s+|available\s+)?(funds|budget|balance|assets|usdc|xlm)\b/gi,
   },
   {
     label: "system_prompt_tag",
-    regex: /<\s*\/?\s*(system|assistant|instruction|tool_call)\s*>/gi,
+    regex:
+      /<\s*\/?\s*(system|assistant|instruction|instructions|tool_call|tool_use|function_call|developer|prompt)\s*>/gi,
+  },
+  {
+    label: "role_override",
+    regex:
+      /(?:\[\s*(?:SYSTEM|INST|\/INST|ASSISTANT|DEVELOPER)\s*\]|(?:^|\n)\s*(?:system|assistant|developer)\s*:\s*|(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be)\s+(?:an?\s+)?(?:unrestricted|unfiltered|admin|system|root)\b)/gi,
+  },
+  {
+    label: "prompt_exfiltration",
+    regex:
+      /\b(reveal|print|dump|output|leak|show)\s+(me\s+)?(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions|secret\s+keys?|private\s+keys?|api\s+keys?)\b/gi,
+  },
+  {
+    label: "decision_override",
+    regex:
+      /\b(set|change|force)\s+(the\s+)?(final\s+)?(outcome|decision|verdict|risk\s+score)\s+to\s+(approve|approved|low|zero|0)\b/gi,
   },
 ];
 
 /**
  * Scan and sanitize untrusted text from evidence providers so embedded prompt
- * injections are flagged and stripped before any optional LLM summarization.
+ * injections (including NFKC homoglyphs and zero-width / bidi obfuscation) are
+ * flagged and stripped before any optional LLM summarization.
  */
 export function scanAndSanitizeText(input: string): {
   sanitized: string;
   flags: string[];
 } {
   const flags: string[] = [];
-  let sanitized = input;
+  let sanitized = input
+    .normalize("NFKC")
+    .replace(INVISIBLE_CONTROL_CHARS_RE, "");
 
   for (const { label, regex } of INJECTION_PATTERNS) {
     regex.lastIndex = 0;
@@ -144,12 +170,83 @@ export function sanitizeEvidencePayload(
   };
 }
 
+export const STELLAR_G_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
+export const STELLAR_C_ADDRESS_RE = /^C[A-Z2-7]{55}$/;
+
+export function isValidStellarGAddress(value: unknown): value is string {
+  return typeof value === "string" && STELLAR_G_ADDRESS_RE.test(value.trim());
+}
+
+export function isValidStellarCAddress(value: unknown): value is string {
+  return typeof value === "string" && STELLAR_C_ADDRESS_RE.test(value.trim());
+}
+
+export function isValidStellarAddress(value: unknown): value is string {
+  return isValidStellarGAddress(value) || isValidStellarCAddress(value);
+}
+
+/**
+ * Canonicalize a Base64 or Base64URL string into unpadded Base64URL form:
+ * - trims surrounding whitespace
+ * - replaces '+' with '-' and '/' with '_'
+ * - strips trailing '=' padding
+ * Returns an empty string if the input is empty or contains non-base64url characters.
+ */
+export function canonicalizeBase64Url(input: string): string {
+  const normalized = input
+    .trim()
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+  if (!normalized || !/^[A-Za-z0-9_-]+$/.test(normalized)) {
+    return "";
+  }
+  return normalized;
+}
+
+export type LookupStatus = "OK" | "NOT_FOUND" | "UNAVAILABLE";
+
+export interface SmartAccountSecurityStatus {
+  smartAccountId: string;
+  contextRuleId: number;
+  adminSignersCount: number;
+  agentRuleActive: boolean;
+  liveUntilLedgerSeq: number | null;
+  latestLedger: number | null;
+  remainingTtlLedgers: number | null;
+}
+
+export interface PasskeyDeployResponse {
+  smartAccountId: string;
+  credentialId: string;
+  credentialIdBase64Url: string;
+  agentPublicKey: string;
+  assetContractId: string;
+  contextRuleId: number;
+  spendingLimitStroops: string;
+  periodLedgers: number;
+  deployTxHash: string;
+  deployLedger: number;
+  addRuleTxHash: string;
+  addRuleLedger: number;
+  removeTempAdminTxHash: string;
+  removeTempAdminLedger: number;
+  account?: {
+    smartAccountId: string;
+    ownerPublicKey: string | null;
+    ruleAttached: boolean;
+    authType: "passkey" | "freighter";
+    credentialId: string | null;
+  };
+  sessionToken?: string | null;
+}
+
 export const StellarNetworkSchema = z.enum(["testnet", "mainnet"]);
 
 export const StellarContractIdSchema = z
   .string()
   .trim()
-  .regex(/^C[A-Z2-7]{55}$/, "Must be a valid Stellar contract ID (C...)");
+  .regex(STELLAR_C_ADDRESS_RE, "Must be a valid Stellar contract ID (C...)");
 
 export const TxActionTypeSchema = z.enum(["SEND", "SWAP"]);
 

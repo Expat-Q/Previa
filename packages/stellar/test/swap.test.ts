@@ -8,6 +8,7 @@ import {
   encodeSwapGuardInstallParam,
   getSwapQuote,
   reconcileHorizonTransaction,
+  resolveSwapAsset,
   STELLAR_MAINNET_HORIZON_URL,
   STELLAR_TESTNET_HORIZON_URL,
 } from "../src/index.js";
@@ -329,7 +330,7 @@ describe("reconcileHorizonTransaction (mocked Horizon)", () => {
 });
 
 describe("CANONICAL_ASSETS & SwapGuardPolicy encoding", () => {
-  it("matches STELLAR_ASSETS.testnet.AQUA.issuer", () => {
+  it("matches STELLAR_ASSETS.testnet.AQUA.issuer and uses canonical Mainnet AQUA issuer", () => {
     assert.equal(
       CANONICAL_ASSETS.testnet.AQUA.issuer,
       STELLAR_ASSETS.testnet.AQUA.issuer,
@@ -337,6 +338,20 @@ describe("CANONICAL_ASSETS & SwapGuardPolicy encoding", () => {
     assert.equal(
       CANONICAL_ASSETS.testnet.AQUA.issuer,
       "GAHPYWLK6YRN7CVYZOO4H3VDRZ7PVF5UJGLZCSPAEIKJE2XSWF5LAGER",
+    );
+    assert.equal(
+      CANONICAL_ASSETS.mainnet.AQUA.issuer,
+      "GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA",
+    );
+    assert.notEqual(
+      CANONICAL_ASSETS.mainnet.AQUA.issuer,
+      CANONICAL_ASSETS.testnet.AQUA.issuer,
+    );
+
+    const resolvedMainnetAqua = resolveSwapAsset("AQUA", "mainnet");
+    assert.equal(
+      resolvedMainnetAqua.canonical,
+      "AQUA:GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA",
     );
   });
 

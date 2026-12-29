@@ -52,6 +52,7 @@ import {
   disconnectFreighterWallet,
   getStoredWalletState,
   setPasskeyWalletSession,
+  setStoredSessionToken,
   setStoredUserSmartAccount,
   signTxWithFreighter,
   type AuthType,
@@ -59,6 +60,7 @@ import {
 import {
   authenticateExistingPasskey,
   createPasskeyCredential,
+  signPasskeyChallenge,
 } from "@/lib/passkey";
 
 const OPERATOR_KEY_STORAGE = "evidencebudget_operator_key";
@@ -140,6 +142,7 @@ export default function PolicyPage() {
     useState<SpendingLimitStatusResponse | null>(null);
   const [balances, setBalances] = useState<SmartAccountBalanceItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Editable policy fields
   const [dailyCap, setDailyCap] = useState("5.00");
@@ -241,21 +244,7 @@ export default function PolicyPage() {
     syncWallet();
     window.addEventListener(WALLET_CHANGED_EVENT, syncWallet);
     window.addEventListener("storage", syncWallet);
-    const isPasskeySession =
-    authType === "passkey" && Boolean(activeUserSmartAccountId);
-  const isConnectedAccount = Boolean(ownerPublicKey || isPasskeySession);
-  const agentRuleActive =
-    securityInfo?.agentRuleActive ??
-    (isPasskeySession ? true : Boolean(personalAccount?.ruleAttached));
-  const ttlDays =
-    securityInfo && securityInfo.remainingTtlLedgers > 0
-      ? Math.max(
-          1,
-          Math.round((securityInfo.remainingTtlLedgers * 5) / 86400),
-        )
-      : 0;
-
-  return () => {
+    return () => {
       window.removeEventListener(WALLET_CHANGED_EVENT, syncWallet);
       window.removeEventListener("storage", syncWallet);
     };
@@ -322,6 +311,7 @@ export default function PolicyPage() {
   const loadData = useCallback(async () => {
     const reqId = ++dataReqIdRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const targetAccount = activeUserSmartAccountId ?? userSmartAccountId ?? undefined;
       const [h, p, slRes, balRes] = await Promise.all([
@@ -345,10 +335,17 @@ export default function PolicyPage() {
       );
       setBlockClawback(p.policy.blockClawbackAssets);
       setRequireToml(p.policy.requireVerifiedTomlForUnknown);
-    } catch {
-      // Offline fallback
+    } catch (err) {
+      if (reqId !== dataReqIdRef.current) return;
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "API Unavailable — unable to load live Smart Account & policy state.",
+      );
     } finally {
-      setLoading(false);
+      if (reqId === dataReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeUserSmartAccountId, userSmartAccountId]);
 
@@ -389,13 +386,14 @@ export default function PolicyPage() {
       setPasskeyWalletSession({
         smartAccountId: deployed.smartAccountId,
         credentialId: deployed.credentialId,
+        sessionToken: deployed.sessionToken,
       });
       await loadData();
       await loadSecurity(deployed.smartAccountId);
       setPersonalNotice({
         tone: "ok",
         text: `Passkey Smart Account deployed (${truncateAddress(deployed.smartAccountId, 6, 5)}) with a ${passkeyDailyLimit.trim()} USDC daily limit.`,
-        txHash: deployed.ruleTxHash || deployed.deployTxHash,
+        txHash: deployed.addRuleTxHash || deployed.deployTxHash,
       });
     } catch (err) {
       setPersonalNotice({
@@ -416,21 +414,37 @@ export default function PolicyPage() {
     try {
       const { credentialIdBase64Url } = await authenticateExistingPasskey();
       const lookup = await api.lookupPasskeyAccount(credentialIdBase64Url);
-      if (!lookup.account) {
+      if (!lookup.found || !lookup.smartAccountId) {
         throw new Error(
-          "No Smart Account found on the server for that passkey.",
+          "No Smart Account found on the server for that passkey. Use /login to recover an existing Passkey Smart Account.",
         );
       }
+      const challenge = await api.requestAuthChallenge(
+        "passkey",
+        lookup.credentialId || credentialIdBase64Url,
+      );
+      const assertion = await signPasskeyChallenge(
+        challenge.nonce,
+        lookup.credentialId || credentialIdBase64Url,
+      );
+      const verified = await api.verifyPasskeyAuth({
+        credentialId: assertion.credentialIdBase64Url,
+        nonce: challenge.nonce,
+        clientDataJSONBase64Url: assertion.clientDataJSONBase64Url,
+        authenticatorDataBase64Url: assertion.authenticatorDataBase64Url,
+        signatureBase64Url: assertion.signatureBase64Url,
+      });
       setPasskeyWalletSession({
-        smartAccountId: lookup.account.smartAccountId,
-        credentialId: lookup.account.credentialId,
+        smartAccountId: verified.account.smartAccountId,
+        credentialId: verified.account.credentialId,
         ownerPublicKey: null,
+        sessionToken: verified.sessionToken,
       });
       await loadData();
-      await loadSecurity(lookup.account.smartAccountId);
+      await loadSecurity(verified.account.smartAccountId);
       setPersonalNotice({
         tone: "ok",
-        text: `Reconnected Passkey Smart Account: ${truncateAddress(lookup.account.smartAccountId, 6, 5)}.`,
+        text: `Reconnected Passkey Smart Account: ${truncateAddress(verified.account.smartAccountId, 6, 5)}.`,
       });
     } catch (err) {
       setPersonalNotice({
@@ -589,6 +603,9 @@ export default function PolicyPage() {
         ruleAttached: false,
       });
       setStoredUserSmartAccount(prep.smartAccountId);
+      if (submitted.sessionToken) {
+        setStoredSessionToken(submitted.sessionToken);
+      }
       await loadPersonalAccount(ownerPublicKey);
       await loadData();
       setPersonalNotice({
@@ -1387,7 +1404,7 @@ export default function PolicyPage() {
                       <span
                         title={
                           securityInfo
-                            ? `Live until ledger ${securityInfo.liveUntilLedger} (latest ${securityInfo.latestLedger})`
+                            ? `Live until ledger ${securityInfo.liveUntilLedgerSeq} (latest ${securityInfo.latestLedger})`
                             : "On-chain Soroban contract storage TTL"
                         }
                         className="inline-flex items-center gap-1 border border-[var(--rule)] bg-[var(--memo)] px-2 py-0.5 font-semibold uppercase tracking-[0.08em] text-[var(--ink)]"
@@ -1399,7 +1416,7 @@ export default function PolicyPage() {
                           <span>
                             TTL: ~{ttlDays}D (
                             {securityInfo.remainingTtlLedgers.toLocaleString()}{" "}
-                            LEDGERS) · {securityInfo.adminSignerCount} ADMIN
+                            LEDGERS) · {securityInfo.adminSignersCount} ADMIN
                           </span>
                         ) : (
                           <span>TTL: HEALTHY</span>
@@ -1696,63 +1713,82 @@ export default function PolicyPage() {
 
           {/* Live Balance & 24h Spend Meter */}
           <div className="mt-6 border border-[var(--rule-soft)] bg-[var(--bg)] p-4">
-            <div className="grid grid-cols-2 gap-4 font-mono">
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.12em] text-[var(--ink-faint)]">
-                  SOROBAN BALANCE
+            {!loading && (loadError || !sl) ? (
+              <div className="flex flex-col items-start justify-between gap-3 border border-[var(--reject)]/40 bg-[var(--reject)]/10 p-3.5 font-mono text-xs text-[var(--reject)] sm:flex-row sm:items-center">
+                <div>
+                  <div className="font-semibold uppercase tracking-[0.08em]">
+                    API Unavailable — Retry
+                  </div>
+                  <div className="mt-1 text-[11px] opacity-90">
+                    {loadError ??
+                      "Could not read live on-chain balance and 24h spending ceiling from Previa API."}
+                  </div>
                 </div>
-                <div className="mt-1 text-lg font-semibold text-[var(--ink)] tabular-nums">
-                  {loading ? (
-                    <span className="inline-block h-6 w-24 animate-pulse bg-[var(--surface-2)]" />
-                  ) : (
-                    formatStroops(sl?.balanceStroops ?? "0", assetSymbol, 2)
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={loadData}
+                  className="btn-hairline shrink-0 border-[var(--reject)]/45 bg-[var(--memo)] px-3 py-1.5 text-[10px] text-[var(--ink)]"
+                >
+                  RETRY
+                </button>
               </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.12em] text-[var(--ink-faint)]">
-                  ON-CHAIN CEILING
-                </div>
-                <div className="mt-1 text-lg font-semibold text-[var(--gold)] tabular-nums">
-                  {loading ? (
-                    <span className="inline-block h-6 w-24 animate-pulse bg-[var(--surface-2)]" />
-                  ) : (
-                    formatStroops(
-                      sl?.onChainLimitStroops ?? "50000000",
-                      assetSymbol,
-                      2,
-                    )
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <div className="flex justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--ink-dim)]">
-                <span>24H SPEND METER</span>
-                <span className="tabular-nums">
-                  {loading ? (
-                    <span className="inline-block h-3.5 w-28 animate-pulse bg-[var(--surface-2)]" />
-                  ) : (
-                    <>
-                      {formatStroops(sl?.spentTodayStroops ?? "0", assetSymbol, 2)}{" "}
-                      /{" "}
-                      {formatStroops(
-                        sl?.activeDailyCapStroops ?? "50000000",
-                        assetSymbol,
-                        2,
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-4 font-mono">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-[0.12em] text-[var(--ink-faint)]">
+                      SOROBAN BALANCE
+                    </div>
+                    <div className="mt-1 text-lg font-semibold text-[var(--ink)] tabular-nums">
+                      {loading ? (
+                        <span className="inline-block h-6 w-24 animate-pulse bg-[var(--surface-2)]" />
+                      ) : (
+                        formatStroops(sl!.balanceStroops, assetSymbol, 2)
                       )}
-                    </>
-                  )}
-                </span>
-              </div>
-              <div className="mt-1.5 h-2 w-full rounded-full bg-[var(--surface-2)]">
-                <div
-                  className="h-full rounded-full bg-[var(--gold-fill)] transition-all duration-300"
-                  style={{ width: loading ? "0%" : `${spendPct}%` }}
-                />
-              </div>
-            </div>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-[0.12em] text-[var(--ink-faint)]">
+                      ON-CHAIN CEILING
+                    </div>
+                    <div className="mt-1 text-lg font-semibold text-[var(--gold)] tabular-nums">
+                      {loading ? (
+                        <span className="inline-block h-6 w-24 animate-pulse bg-[var(--surface-2)]" />
+                      ) : (
+                        formatStroops(sl!.onChainLimitStroops, assetSymbol, 2)
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <div className="flex justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--ink-dim)]">
+                    <span>24H SPEND METER</span>
+                    <span className="tabular-nums">
+                      {loading ? (
+                        <span className="inline-block h-3.5 w-28 animate-pulse bg-[var(--surface-2)]" />
+                      ) : (
+                        <>
+                          {formatStroops(sl!.spentTodayStroops, assetSymbol, 2)}{" "}
+                          /{" "}
+                          {formatStroops(
+                            sl!.activeDailyCapStroops,
+                            assetSymbol,
+                            2,
+                          )}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-2 w-full rounded-full bg-[var(--surface-2)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--gold-fill)] transition-all duration-300"
+                      style={{ width: loading ? "0%" : `${spendPct}%` }}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rule-soft)] pt-3">
               <button
@@ -1933,31 +1969,41 @@ export default function PolicyPage() {
           )}
 
           <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button
-              type="submit"
-              disabled={saving || updatingCap}
-              className="btn-gold w-full justify-center"
-            >
-              {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              SAVE POLICY CONFIGURATION
-            </button>
-            <button
-              type="button"
-              disabled={saving || updatingCap}
-              onClick={handleUpdateDailyCap}
-              className="btn-hairline w-full justify-center"
-            >
-              {updatingCap ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ShieldCheck className="h-3.5 w-3.5" />
-              )}
-              UPDATE DAILY CAP
-            </button>
+            <div className="flex flex-col">
+              <button
+                type="submit"
+                disabled={saving || updatingCap}
+                className="btn-gold w-full justify-center"
+              >
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                SAVE POLICY CONFIGURATION
+              </button>
+              <span className="mt-1.5 text-center font-mono text-[10px] text-[var(--ink-faint)]">
+                Saves all off-chain risk rules &amp; thresholds
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <button
+                type="button"
+                disabled={saving || updatingCap}
+                onClick={handleUpdateDailyCap}
+                className="btn-hairline w-full justify-center"
+              >
+                {updatingCap ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
+                UPDATE DAILY CAP
+              </button>
+              <span className="mt-1.5 text-center font-mono text-[10px] text-[var(--ink-faint)]">
+                Tightens active 24h cap (≤ on-chain ceiling)
+              </span>
+            </div>
           </div>
         </form>
       </div>
@@ -1982,21 +2028,7 @@ export default function PolicyPage() {
             const entry = testResults[test.type];
             const isRunning = Boolean(busyMap[test.type]);
 
-            const isPasskeySession =
-    authType === "passkey" && Boolean(activeUserSmartAccountId);
-  const isConnectedAccount = Boolean(ownerPublicKey || isPasskeySession);
-  const agentRuleActive =
-    securityInfo?.agentRuleActive ??
-    (isPasskeySession ? true : Boolean(personalAccount?.ruleAttached));
-  const ttlDays =
-    securityInfo && securityInfo.remainingTtlLedgers > 0
-      ? Math.max(
-          1,
-          Math.round((securityInfo.remainingTtlLedgers * 5) / 86400),
-        )
-      : 0;
-
-  return (
+            return (
               <div
                 key={test.type}
                 className="flex flex-col justify-between border border-[var(--rule)] bg-[var(--memo)] p-5"

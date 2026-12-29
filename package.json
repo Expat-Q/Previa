@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "description": "Policy-Controlled Transaction Risk Gate on Stellar: pre-execution Horizon/SEP-1/StellarExpert/SDEX checks, SHA-256 bound human approvals, and OpenZeppelin v0.8.0 Soroban Smart Account enforcement (SEND + SWAP).",
   "workspaces": [
     "packages/*",
@@ -13,8 +16,9 @@
     "dev:web": "npm --workspace=@evidencebudget/web run dev",
     "build": "npm --workspace=@evidencebudget/shared run build && npm --workspace=@evidencebudget/engine run build && npm --workspace=@evidencebudget/stellar run build && npm --workspace=@evidencebudget/benchmark run build && npm --workspace=@evidencebudget/server run build && npm --workspace=@evidencebudget/web run build",
     "typecheck": "npm --workspace=@evidencebudget/shared run typecheck && npm --workspace=@evidencebudget/engine run typecheck && npm --workspace=@evidencebudget/stellar run typecheck && npm --workspace=@evidencebudget/benchmark run typecheck && npm --workspace=@evidencebudget/server run typecheck",
-    "test": "npm --workspace=@evidencebudget/shared run test && npm --workspace=@evidencebudget/engine run test && npm --workspace=@evidencebudget/server run test && npm --workspace=@evidencebudget/benchmark run test",
+    "test": "npm --workspace=@evidencebudget/shared run test && npm --workspace=@evidencebudget/engine run test && npm --workspace=@evidencebudget/stellar run test && npm --workspace=@evidencebudget/server run test && npm --workspace=@evidencebudget/benchmark run test",
     "test:stellar": "npm --workspace=@evidencebudget/stellar run test",
+    "test:contracts": "cargo test --manifest-path contracts/swap-guard-policy/Cargo.toml",
     "benchmark": "npm --workspace=@evidencebudget/benchmark run run",
     "setup:testnet": "npm --workspace=@evidencebudget/stellar run setup:testnet",
     "setup:testnet:usdc": "npm --workspace=@evidencebudget/stellar run setup:testnet:usdc",

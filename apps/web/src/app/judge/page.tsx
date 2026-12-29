@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
 import {
   AlertTriangle,
   ArrowRight,
@@ -91,6 +90,9 @@ const ONCHAIN_CHECKS: Array<{
 
 export default function JudgePage() {
   const [sl, setSl] = useState<SpendingLimitStatusResponse | null>(null);
+  const [liveUsdcBalanceStroops, setLiveUsdcBalanceStroops] = useState<
+    string | null
+  >(null);
   const [gateBusy, setGateBusy] = useState<Partial<Record<GateCheckId, boolean>>>(
     {},
   );
@@ -105,10 +107,23 @@ export default function JudgePage() {
   >({});
 
   useEffect(() => {
-    api
-      .getSpendingLimit()
-      .then((res) => setSl(res))
-      .catch(() => {});
+    let active = true;
+    Promise.all([
+      api.getSpendingLimit().catch(() => null),
+      api.getBalances().catch(() => null),
+    ]).then(([slRes, balRes]) => {
+      if (!active) return;
+      if (slRes) setSl(slRes);
+      const usdc = balRes?.balances.find((b) => b.code === "USDC");
+      if (usdc) {
+        setLiveUsdcBalanceStroops(usdc.balanceStroops);
+      } else if (slRes?.balanceStroops) {
+        setLiveUsdcBalanceStroops(slRes.balanceStroops);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function runGateCheck(id: GateCheckId) {
@@ -186,12 +201,7 @@ export default function JudgePage() {
   return (
     <div className="mx-auto max-w-[1160px] px-4 py-10 sm:px-6 lg:px-8">
       {/* Hero */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-        className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end"
-      >
+      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
         <div className="max-w-2xl">
           <span className="sec-no">
             <span className="sec-no-num">00</span>
@@ -227,7 +237,7 @@ export default function JudgePage() {
             llms.txt
           </a>
         </div>
-      </motion.div>
+      </div>
 
       {/* Live Contract Telemetry Strip */}
       <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -246,7 +256,11 @@ export default function JudgePage() {
           </a>
           <div className="tabular-nums mt-2 text-xs text-white/65">
             Balance:{" "}
-            {sl ? formatStroops(sl.balanceStroops, "USDC", 2) : "100.00 USDC"}
+            {liveUsdcBalanceStroops !== null
+              ? formatStroops(liveUsdcBalanceStroops, "USDC", 2)
+              : sl
+                ? formatStroops(sl.balanceStroops, "USDC", 2)
+                : "105.00 USDC"}
           </div>
         </div>
 
@@ -262,8 +276,12 @@ export default function JudgePage() {
           <div className="mt-1 text-xs text-[var(--ink-dim)]">
             Remaining:{" "}
             {sl
-              ? formatStroops(sl.remainingActiveCapStroops, "USDC", 2)
-              : "—"}
+              ? formatStroops(
+                  sl.remainingActiveCapStroops ?? sl.remainingOnChainStroops,
+                  "USDC",
+                  2,
+                )
+              : "100.00 USDC"}
           </div>
         </div>
 

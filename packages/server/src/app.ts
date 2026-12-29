@@ -1,4 +1,12 @@
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  createVerify,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { EventEmitter } from "node:events";
 import express, {
   type Express,
@@ -7,12 +15,14 @@ import express, {
   type Response,
 } from "express";
 import cors from "cors";
-import { Asset } from "@stellar/stellar-sdk";
+import { Asset, Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import {
   PolicyConfigUpdateSchema,
+  STELLAR_ASSETS,
   STELLAR_TESTNET,
   StartResearchRequestSchema,
   TransactionScanRequestSchema,
+  canonicalizeBase64Url,
   decimalToStroops,
   type ActionExecutionRecord,
   type AddressRegistryEntry,
@@ -39,6 +49,7 @@ import {
   prepareWithdrawFromSmartAccount,
   runOnChainEnforcementCheck,
   submitSignedSorobanXdr,
+  verifyPasskeySignerOnChain,
   type OnChainEnforcementTestType,
 } from "@evidencebudget/stellar";
 import {
@@ -167,26 +178,68 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
   let cachedBenchmark: BenchmarkReport | null = null;
 
   const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+
+  // Baseline security headers
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+  });
 
   // Configurable CORS: restricted in production unless explicit allowlist is provided
   const rawCorsOrigin = process.env.CORS_ORIGIN?.trim();
-  const isProduction = process.env.NODE_ENV === "production";
-  if (rawCorsOrigin && rawCorsOrigin !== "*") {
-    const allowedOrigins = rawCorsOrigin
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+  const isProductionAtBoot = process.env.NODE_ENV === "production";
+  const configuredCorsOrigins =
+    rawCorsOrigin && rawCorsOrigin !== "*"
+      ? rawCorsOrigin
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
+  if (configuredCorsOrigins.length > 0) {
     app.use(
       cors({
-        origin: allowedOrigins,
+        origin: configuredCorsOrigins,
       }),
     );
-  } else if (isProduction) {
+  } else if (isProductionAtBoot) {
     app.use(cors({ origin: false }));
   } else {
     app.use(cors());
   }
-  app.use(express.json());
+  app.use(express.json({ limit: "64kb" }));
+
+  // Fail closed in production if required secrets are missing
+  const configuredSessionSecret = process.env.SESSION_HMAC_SECRET?.trim();
+  const configuredOperatorKeyAtBoot = process.env.OPERATOR_API_KEY?.trim();
+  if (isProductionAtBoot) {
+    if (!configuredSessionSecret) {
+      throw new Error(
+        "FATAL: SESSION_HMAC_SECRET must be set when NODE_ENV=production.",
+      );
+    }
+    if (!configuredOperatorKeyAtBoot) {
+      throw new Error(
+        "FATAL: OPERATOR_API_KEY must be set when NODE_ENV=production.",
+      );
+    }
+  }
+
+  const hasValidOperatorKey = (req: Request): boolean => {
+    const configuredKey = process.env.OPERATOR_API_KEY?.trim();
+    if (!configuredKey) return false;
+    const providedKey = req.header("x-operator-key")?.trim() ?? "";
+    const expectedBuf = Buffer.from(configuredKey, "utf8");
+    const providedBuf = Buffer.from(providedKey, "utf8");
+    return (
+      expectedBuf.length === providedBuf.length &&
+      timingSafeEqual(expectedBuf, providedBuf)
+    );
+  };
 
   const requireOperatorAuth = (
     req: Request,
@@ -195,6 +248,13 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
   ) => {
     const configuredKey = process.env.OPERATOR_API_KEY?.trim();
     if (!configuredKey) {
+      if (process.env.NODE_ENV === "production") {
+        res.status(503).json({
+          error:
+            "Service Unavailable: OPERATOR_API_KEY is not configured in production.",
+        });
+        return;
+      }
       res.setHeader(
         "X-Auth-Warning",
         "OPERATOR_API_KEY not configured; operator auth bypassed in dev mode",
@@ -202,13 +262,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       next();
       return;
     }
-    const providedKey = req.header("x-operator-key")?.trim() ?? "";
-    const expectedBuf = Buffer.from(configuredKey, "utf8");
-    const providedBuf = Buffer.from(providedKey, "utf8");
-    if (
-      expectedBuf.length !== providedBuf.length ||
-      !timingSafeEqual(expectedBuf, providedBuf)
-    ) {
+    if (!hasValidOperatorKey(req)) {
       res.status(401).json({
         error: "Unauthorized: valid x-operator-key header required.",
       });
@@ -225,10 +279,9 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       ? Number(process.env.RATE_LIMIT_MAX ?? "30")
       : 30;
   const rateLimitWindowMs = 10 * 60 * 1000; // 10 minutes
+  const MAX_RATE_LIMIT_BUCKETS = 10_000;
   const sessionHmacSecret =
-    process.env.SESSION_HMAC_SECRET?.trim() ||
-    process.env.AGENT_SIGNER_SECRET?.trim() ||
-    "eb-dev-session-secret";
+    configuredSessionSecret || randomBytes(32).toString("hex");
 
   const issueAccountSessionToken = (smartAccountId: string): string => {
     const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
@@ -257,23 +310,288 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     return timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig));
   };
 
+  const isPersonalSmartAccount = (
+    smartAccountId?: string | null,
+  ): boolean => {
+    const clean = smartAccountId?.trim();
+    if (!clean) return false;
+    if (testnetConfig?.smartAccountId && clean === testnetConfig.smartAccountId) {
+      return false;
+    }
+    return db.getUserSmartAccount(clean) !== null;
+  };
+
+  const requireAccountOrOperatorAuth = (
+    req: Request,
+    res: Response,
+    targetSmartAccountId?: string | null,
+  ): { ok: true; identity: string } | { ok: false } => {
+    if (hasValidOperatorKey(req)) {
+      return { ok: true, identity: "operator" };
+    }
+    const cleanTarget = targetSmartAccountId?.trim();
+    if (cleanTarget && isPersonalSmartAccount(cleanTarget)) {
+      const sessionToken = req.header("x-account-session");
+      if (verifyAccountSessionToken(sessionToken, cleanTarget)) {
+        return { ok: true, identity: `account:${cleanTarget}` };
+      }
+      res.status(401).json({
+        error:
+          "Valid x-account-session token or operator key required for personal Smart Account.",
+      });
+      return { ok: false };
+    }
+    return { ok: true, identity: "demo-sandbox" };
+  };
+
+  // Strict SSRF allowlist for Soroban RPC URLs
+  const ALLOWED_RPC_ORIGINS = new Set<string>([
+    "https://soroban-testnet.stellar.org",
+    "https://mainnet.sorobanrpc.com",
+  ]);
+  for (const configuredRpc of [
+    testnetConfig?.rpcUrl,
+    process.env.STELLAR_RPC_URL?.trim(),
+  ]) {
+    if (!configuredRpc) continue;
+    try {
+      const parsed = new URL(configuredRpc);
+      ALLOWED_RPC_ORIGINS.add(parsed.origin);
+    } catch {
+      // ignore malformed env URL
+    }
+  }
+
+  class RpcUrlNotAllowedError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "RpcUrlNotAllowedError";
+    }
+  }
+
+  const assertAllowedRpcUrl = (rpcUrl?: string): string => {
+    const defaultRpc =
+      testnetConfig?.rpcUrl ??
+      process.env.STELLAR_RPC_URL?.trim() ??
+      STELLAR_TESTNET.RPC_URL;
+    const candidate = rpcUrl?.trim();
+    if (!candidate) return defaultRpc;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new RpcUrlNotAllowedError("Invalid rpcUrl format.");
+    }
+    if (parsed.username || parsed.password) {
+      throw new RpcUrlNotAllowedError("rpcUrl must not contain credentials.");
+    }
+    if (!ALLOWED_RPC_ORIGINS.has(parsed.origin)) {
+      throw new RpcUrlNotAllowedError(
+        `Disallowed rpcUrl origin "${parsed.origin}". Only official Stellar Soroban RPC endpoints are permitted.`,
+      );
+    }
+    return parsed.toString().replace(/\/$/, "");
+  };
+
+  const P256_SPKI_PREFIX = Buffer.from(
+    "3059301306072a8648ce3d020106082a8648ce3d030107034200",
+    "hex",
+  );
+
+  const verifyWebAuthnP256Assertion = (params: {
+    publicKeyHex: string;
+    expectedNonce: string;
+    clientDataJSONBase64Url: string;
+    authenticatorDataBase64Url: string;
+    signatureBase64Url: string;
+  }): { ok: true; signCount: number } | { ok: false; error: string } => {
+    const cleanHex = params.publicKeyHex.trim().replace(/^0x/i, "");
+    if (!/^[0-9a-fA-F]{130}$/.test(cleanHex) || !cleanHex.startsWith("04")) {
+      return {
+        ok: false,
+        error: "Invalid secp256r1 uncompressed public key.",
+      };
+    }
+
+    let clientDataBuf: Buffer;
+    let clientData: { type?: string; challenge?: string; origin?: string };
+    try {
+      clientDataBuf = Buffer.from(
+        params.clientDataJSONBase64Url.trim(),
+        "base64url",
+      );
+      clientData = JSON.parse(clientDataBuf.toString("utf8")) as {
+        type?: string;
+        challenge?: string;
+        origin?: string;
+      };
+    } catch {
+      return { ok: false, error: "Invalid clientDataJSON encoding or JSON." };
+    }
+
+    if (clientData.type !== "webauthn.get") {
+      return {
+        ok: false,
+        error: `Unexpected WebAuthn clientData.type: "${String(clientData.type)}".`,
+      };
+    }
+
+    const expectedCanon = canonicalizeBase64Url(params.expectedNonce);
+    const actualCanon =
+      typeof clientData.challenge === "string"
+        ? canonicalizeBase64Url(clientData.challenge)
+        : null;
+    if (!expectedCanon || !actualCanon || actualCanon !== expectedCanon) {
+      return { ok: false, error: "WebAuthn challenge mismatch." };
+    }
+
+    const origin = typeof clientData.origin === "string" ? clientData.origin.trim() : "";
+    if (!origin || (!origin.startsWith("https://") && !origin.startsWith("http://"))) {
+      return { ok: false, error: "Invalid WebAuthn origin." };
+    }
+    const envAllowedOrigins = process.env.WEBAUTHN_ALLOWED_ORIGINS?.trim()
+      ? process.env.WEBAUTHN_ALLOWED_ORIGINS.split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : configuredCorsOrigins;
+    if (envAllowedOrigins.length > 0 && !envAllowedOrigins.includes(origin)) {
+      return {
+        ok: false,
+        error: `WebAuthn origin "${origin}" is not in the allowed origins list.`,
+      };
+    }
+
+    let authDataBuf: Buffer;
+    try {
+      authDataBuf = Buffer.from(
+        params.authenticatorDataBase64Url.trim(),
+        "base64url",
+      );
+    } catch {
+      return { ok: false, error: "Invalid authenticatorData encoding." };
+    }
+    if (authDataBuf.length < 37) {
+      return { ok: false, error: "authenticatorData is too short." };
+    }
+    const flags = authDataBuf[32];
+    if ((flags & 0x01) === 0) {
+      return {
+        ok: false,
+        error: "WebAuthn User Present (UP) flag is not set.",
+      };
+    }
+    const signCount = authDataBuf.readUInt32BE(33);
+
+    let sigBuf: Buffer;
+    try {
+      sigBuf = Buffer.from(params.signatureBase64Url.trim(), "base64url");
+    } catch {
+      return { ok: false, error: "Invalid WebAuthn signature encoding." };
+    }
+    if (sigBuf.length === 0) {
+      return { ok: false, error: "Empty WebAuthn signature." };
+    }
+
+    try {
+      const pubKeyBuf = Buffer.from(cleanHex, "hex");
+      const spkiDer = Buffer.concat([P256_SPKI_PREFIX, pubKeyBuf]);
+      const publicKey = createPublicKey({
+        key: spkiDer,
+        format: "der",
+        type: "spki",
+      });
+      const clientDataHash = createHash("sha256").update(clientDataBuf).digest();
+      const signedData = Buffer.concat([authDataBuf, clientDataHash]);
+
+      const verifiedDer = createVerify("SHA256")
+        .update(signedData)
+        .verify(publicKey, sigBuf);
+      if (verifiedDer) {
+        return { ok: true, signCount };
+      }
+
+      if (sigBuf.length === 64) {
+        const verifiedRaw = createVerify("SHA256")
+          .update(signedData)
+          .verify({ key: publicKey, dsaEncoding: "ieee-p1363" }, sigBuf);
+        if (verifiedRaw) {
+          return { ok: true, signCount };
+        }
+      }
+      return { ok: false, error: "WebAuthn P-256 signature verification failed." };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `WebAuthn signature verification error: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  };
+
+  const verifyFreighterEd25519Signature = (
+    ownerPublicKey: string,
+    message: string,
+    signatureBase64: string,
+  ): boolean => {
+    try {
+      const cleanSig = signatureBase64.trim();
+      const sigBuf = cleanSig.includes("-") || cleanSig.includes("_")
+        ? Buffer.from(cleanSig, "base64url")
+        : Buffer.from(cleanSig, "base64");
+      if (sigBuf.length !== 64) return false;
+
+      const kp = Keypair.fromPublicKey(ownerPublicKey);
+      const rawMsg = Buffer.from(message, "utf8");
+      if (kp.verify(rawMsg, sigBuf)) return true;
+
+      const prefixed = Buffer.concat([
+        Buffer.from("Stellar Signed Message:\n", "utf8"),
+        rawMsg,
+      ]);
+      const sep53Digest = createHash("sha256").update(prefixed).digest();
+      if (kp.verify(sep53Digest, sigBuf)) return true;
+      if (kp.verify(prefixed, sigBuf)) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
   const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  const pruneRateLimitBuckets = (now = Date.now()) => {
+    for (const [key, bucket] of rateLimitBuckets.entries()) {
+      if (now >= bucket.resetAt) {
+        rateLimitBuckets.delete(key);
+      }
+    }
+  };
+
+  if (!rateLimitDisabled) {
+    const rateLimitSweep = setInterval(() => {
+      pruneRateLimitBuckets();
+    }, 5 * 60 * 1000);
+    rateLimitSweep.unref();
+  }
 
   const checkRateLimit = (req: Request, res: Response, next: NextFunction) => {
     if (rateLimitDisabled) {
       next();
       return;
     }
-    const ip =
-      req.ip ||
-      (typeof req.headers["x-forwarded-for"] === "string"
-        ? req.headers["x-forwarded-for"].split(",")[0]?.trim()
-        : undefined) ||
-      req.socket.remoteAddress ||
-      "unknown";
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
     const now = Date.now();
     const existing = rateLimitBuckets.get(ip);
     if (!existing || now >= existing.resetAt) {
+      if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        pruneRateLimitBuckets(now);
+        if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+          const oldestKey = rateLimitBuckets.keys().next().value;
+          if (oldestKey !== undefined) {
+            rateLimitBuckets.delete(oldestKey);
+          }
+        }
+      }
       rateLimitBuckets.set(ip, { count: 1, resetAt: now + rateLimitWindowMs });
       next();
       return;
@@ -339,8 +657,9 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
 
   app.get("/api/health", (_req: Request, res: Response) => {
     const llm = resolveLlmConfig();
+    const readiness = db.checkReadiness();
     res.json({
-      status: "ok",
+      status: readiness.ok ? "ok" : "degraded",
       mode: testnetConfigured ? "testnet" : "simulated",
       testnetConfigured,
       smartAccountId: testnetConfig?.smartAccountId ?? null,
@@ -350,6 +669,11 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       network,
       llmConfigured: llm.provider !== "none" && Boolean(llm.apiKey),
       llmProvider: llm.provider !== "none" && Boolean(llm.apiKey) ? llm.provider : null,
+      db: {
+        ok: readiness.ok,
+        writable: readiness.writable,
+        schemaVersion: readiness.schemaVersion,
+      },
       timestamp: new Date().toISOString(),
     });
   });
@@ -592,8 +916,17 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     },
   );
 
-  // 10. POST /api/research/compare
-  app.post("/api/research/compare", async (req: Request, res: Response) => {
+  // 10. POST /api/research/compare (rate-limited when mode === "testnet")
+  app.post(
+    "/api/research/compare",
+    (req: Request, res: Response, next: NextFunction) => {
+      if ((req.body as { mode?: string } | undefined)?.mode === "testnet") {
+        checkRateLimit(req, res, next);
+        return;
+      }
+      next();
+    },
+    async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as {
       scenarioId?: string;
       budgetDecimal?: string;
@@ -656,8 +989,17 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     }
   });
 
-  // 11. GET /api/benchmark (cached 28-scenario benchmark report)
-  app.get("/api/benchmark", async (req: Request, res: Response) => {
+  // 11. GET /api/benchmark (cached 28-scenario benchmark report; rate-limit ?refresh=true)
+  app.get(
+    "/api/benchmark",
+    (req: Request, res: Response, next: NextFunction) => {
+      if (req.query.refresh === "true") {
+        checkRateLimit(req, res, next);
+        return;
+      }
+      next();
+    },
+    async (req: Request, res: Response) => {
     try {
       const forceRefresh = req.query.refresh === "true";
       if (!cachedBenchmark || forceRefresh) {
@@ -757,6 +1099,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
   // 14. POST /api/payments/:id/reconcile — reconcile AMBIGUOUS payment via Soroban RPC expiry window
   app.post(
     "/api/payments/:id/reconcile",
+    requireOperatorAuth,
     async (req: Request, res: Response) => {
       const paymentId = String(req.params.id ?? "");
       const payment = db.getPaymentById(paymentId);
@@ -889,6 +1232,38 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
           .status(404)
           .json({ error: `Session "${body.sessionId}" not found` });
         return;
+      }
+
+      const requiresActionAuth =
+        session.mode === "testnet" ||
+        Boolean(process.env.OPERATOR_API_KEY?.trim()) ||
+        process.env.NODE_ENV === "production";
+      if (requiresActionAuth && !hasValidOperatorKey(req)) {
+        const sessionToken = req.header("x-account-session");
+        const candidateAccounts = [
+          session.targetAddress?.trim(),
+          testnetConfig?.smartAccountId,
+        ].filter((v): v is string => Boolean(v));
+        const hasValidSession = candidateAccounts.some((acc) =>
+          verifyAccountSessionToken(sessionToken, acc),
+        );
+        if (!hasValidSession) {
+          if (
+            process.env.NODE_ENV === "production" &&
+            !process.env.OPERATOR_API_KEY?.trim()
+          ) {
+            res.status(503).json({
+              error:
+                "Service Unavailable: OPERATOR_API_KEY is not configured in production.",
+            });
+            return;
+          }
+          res.status(401).json({
+            error:
+              "Unauthorized: valid x-operator-key or x-account-session header required to execute payout.",
+          });
+          return;
+        }
       }
 
       const decision = db.getDecisionBySession(session.id);
@@ -1391,53 +1766,77 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       process.env.STELLAR_RPC_URL?.trim() ??
       STELLAR_TESTNET.RPC_URL;
 
-    const AQUA_TESTNET_SAC =
-      "CDNVQW44C3HALYNVQ4SOBXY5EWYTGVYXX6JPESOLQDABJI5FC5LTRRUE";
+    const aquaSacContractId = STELLAR_ASSETS.testnet.AQUA.sacContractId;
 
     try {
-      const [usdcStroops, xlmStroops, aquaStroops, expertRes] =
-        await Promise.all([
-          getTokenBalance(
-            STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-            targetSmartAccountId,
-            { rpcUrl },
-          ).catch(() => 0n),
-          getTokenBalance(
-            STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
-            targetSmartAccountId,
-            { rpcUrl },
-          ).catch(() => 0n),
-          getTokenBalance(AQUA_TESTNET_SAC, targetSmartAccountId, {
-            rpcUrl,
-          }).catch(() => 0n),
-          fetch(
-            `https://api.stellar.expert/explorer/testnet/contract/${targetSmartAccountId}/value`,
-            { signal: AbortSignal.timeout(4000) },
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null),
-        ]);
+      const [usdcResult, xlmResult, aquaResult, expertRes] = await Promise.all([
+        getTokenBalance(
+          STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
+          targetSmartAccountId,
+          { rpcUrl },
+        )
+          .then((value) => ({ ok: true as const, value }))
+          .catch(() => ({ ok: false as const, value: 0n })),
+        getTokenBalance(
+          STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
+          targetSmartAccountId,
+          { rpcUrl },
+        )
+          .then((value) => ({ ok: true as const, value }))
+          .catch(() => ({ ok: false as const, value: 0n })),
+        aquaSacContractId
+          ? getTokenBalance(aquaSacContractId, targetSmartAccountId, {
+              rpcUrl,
+            })
+              .then((value) => ({ ok: true as const, value }))
+              .catch(() => ({ ok: false as const, value: 0n }))
+          : Promise.resolve({ ok: false as const, value: 0n }),
+        fetch(
+          `https://api.stellar.expert/explorer/testnet/contract/${targetSmartAccountId}/value`,
+          { signal: AbortSignal.timeout(4000) },
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      const rpcFailures = [usdcResult, xlmResult, aquaResult].filter(
+        (r) => !r.ok,
+      ).length;
+      const rpcStatus =
+        rpcFailures === 0
+          ? "OK"
+          : rpcFailures === 3
+            ? "UNAVAILABLE"
+            : "DEGRADED";
 
       const balances: Array<{
         code: string;
         sacContractId: string;
         balanceStroops: string;
+        verified?: boolean;
       }> = [
         {
           code: "USDC",
           sacContractId: STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-          balanceStroops: usdcStroops.toString(),
+          balanceStroops: usdcResult.value.toString(),
+          verified: usdcResult.ok,
         },
         {
           code: "XLM",
           sacContractId: STELLAR_TESTNET.XLM_SAC_CONTRACT_ID,
-          balanceStroops: xlmStroops.toString(),
+          balanceStroops: xlmResult.value.toString(),
+          verified: xlmResult.ok,
         },
-        {
-          code: "AQUA",
-          sacContractId: AQUA_TESTNET_SAC,
-          balanceStroops: aquaStroops.toString(),
-        },
+        ...(aquaSacContractId
+          ? [
+              {
+                code: "AQUA",
+                sacContractId: aquaSacContractId,
+                balanceStroops: aquaResult.value.toString(),
+                verified: aquaResult.ok,
+              },
+            ]
+          : []),
       ];
 
       const seenContracts = new Set(balances.map((b) => b.sacContractId));
@@ -1490,6 +1889,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
 
       res.json({
         smartAccountId: targetSmartAccountId,
+        rpcStatus,
         balances,
       });
     } catch (err) {
@@ -1645,19 +2045,9 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         mode === "testnet" || mode === "simulated" ? mode : undefined;
 
       const requestedAccount = parsed.data.smartAccountId?.trim();
-      if (
-        requestedAccount &&
-        requestedAccount !== testnetConfig?.smartAccountId &&
-        db.getUserSmartAccount(requestedAccount)
-      ) {
-        const sessionToken = req.header("x-account-session");
-        if (!verifyAccountSessionToken(sessionToken, requestedAccount)) {
-          res.status(401).json({
-            error:
-              "Valid x-account-session token required for personal Smart Account execution.",
-          });
-          return;
-        }
+      if (requestedAccount && isPersonalSmartAccount(requestedAccount)) {
+        const auth = requireAccountOrOperatorAuth(req, res, requestedAccount);
+        if (!auth.ok) return;
       }
 
       try {
@@ -1682,7 +2072,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     },
   );
 
-  // 21. GET /api/approvals — list recent/pending human approvals
+  // 21. GET /api/approvals — list recent/pending human approvals (isolated per personal account)
   app.get("/api/approvals", (req: Request, res: Response) => {
     const limitParam = Number(req.query.limit ?? "50");
     const limit =
@@ -1693,10 +2083,34 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       typeof req.query.status === "string"
         ? req.query.status.trim().toUpperCase()
         : "";
+    const rawSmartAccountId =
+      typeof req.query.smartAccountId === "string"
+        ? req.query.smartAccountId.trim()
+        : "";
+    if (rawSmartAccountId && !/^C[A-Z2-7]{55}$/.test(rawSmartAccountId)) {
+      res.status(400).json({
+        error: "Invalid smartAccountId: must be a valid C... contract ID.",
+      });
+      return;
+    }
 
-    const bundles = db.listActivityIntents(limit);
+    const isOperator = hasValidOperatorKey(req);
+    if (rawSmartAccountId && isPersonalSmartAccount(rawSmartAccountId)) {
+      const auth = requireAccountOrOperatorAuth(req, res, rawSmartAccountId);
+      if (!auth.ok) return;
+    }
+
+    const bundles = db.listActivityIntents(
+      limit,
+      rawSmartAccountId || undefined,
+    );
     const approvals = bundles
       .filter((b) => b.approval !== null)
+      .filter((b) =>
+        rawSmartAccountId || isOperator
+          ? true
+          : !isPersonalSmartAccount(b.intent.sourceAddress),
+      )
       .filter((b) => !statusFilter || b.approval!.status === statusFilter)
       .map((b) => ({
         approval: b.approval!,
@@ -1733,13 +2147,30 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      // Direct PK lookup of approval + intent to enforce personal account isolation
+      const existingRecord = db.getApprovalWithIntentById(approvalId);
+
+      let resolvedReviewer = "demo-sandbox";
+      if (existingRecord) {
+        const auth = requireAccountOrOperatorAuth(
+          req,
+          res,
+          existingRecord.intent.sourceAddress,
+        );
+        if (!auth.ok) return;
+        resolvedReviewer =
+          auth.identity === "operator"
+            ? body.reviewer?.trim() || "operator"
+            : auth.identity;
+      }
+
       try {
         const result = await decideTransactionApproval(
           approvalId,
           {
             decision: body.decision,
             notes: body.notes,
-            reviewer: body.reviewer,
+            reviewer: resolvedReviewer,
           },
           {
             db,
@@ -1809,7 +2240,6 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
 
   app.post(
     "/api/policy",
-    requireOperatorAuth,
     async (req: Request, res: Response) => {
     const rawBody = (req.body ?? {}) as Record<string, unknown>;
     const rawSmartAccountId =
@@ -1823,6 +2253,18 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       return;
     }
     const scopedId = rawSmartAccountId || undefined;
+
+    if (scopedId && isPersonalSmartAccount(scopedId)) {
+      const auth = requireAccountOrOperatorAuth(req, res, scopedId);
+      if (!auth.ok) return;
+    } else {
+      let authorized = false;
+      requireOperatorAuth(req, res, () => {
+        authorized = true;
+      });
+      if (!authorized) return;
+    }
+
     const { smartAccountId: _ignoredSmartAccountId, ...policyBody } = rawBody;
     const parsed = PolicyConfigUpdateSchema.safeParse(policyBody);
     if (!parsed.success) {
@@ -1885,20 +2327,43 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     }
   });
 
-  // 24. GET /api/activity — unified transaction intents, policy, spending limit & address registry
+  // 24. GET /api/activity — unified transaction intents, policy, spending limit & address registry (isolated per personal account)
   app.get("/api/activity", async (req: Request, res: Response) => {
     const limitParam = Number(req.query.limit ?? "50");
     const limit =
       Number.isFinite(limitParam) && limitParam > 0
         ? Math.min(limitParam, 200)
         : 50;
+    const rawSmartAccountId =
+      typeof req.query.smartAccountId === "string"
+        ? req.query.smartAccountId.trim()
+        : "";
+    if (rawSmartAccountId && !/^C[A-Z2-7]{55}$/.test(rawSmartAccountId)) {
+      res.status(400).json({
+        error: "Invalid smartAccountId: must be a valid C... contract ID.",
+      });
+      return;
+    }
 
-    const intents = db.listActivityIntents(limit);
-    const policyConfig = db.getPolicyConfig();
-    const addressRegistry = db.listAddressRegistry();
+    const isOperator = hasValidOperatorKey(req);
+    if (rawSmartAccountId && isPersonalSmartAccount(rawSmartAccountId)) {
+      const auth = requireAccountOrOperatorAuth(req, res, rawSmartAccountId);
+      if (!auth.ok) return;
+    }
+
+    const scopedId = rawSmartAccountId || undefined;
+    const rawIntents = db.listActivityIntents(limit, scopedId);
+    const intents =
+      scopedId || isOperator
+        ? rawIntents
+        : rawIntents.filter(
+            (b) => !isPersonalSmartAccount(b.intent.sourceAddress),
+          );
+    const policyConfig = db.getPolicyConfig(scopedId);
+    const addressRegistry = db.listAddressRegistry(scopedId);
     let spendingLimit = null;
     try {
-      spendingLimit = await buildSpendingLimitPayload();
+      spendingLimit = await buildSpendingLimitPayload(scopedId);
     } catch {
       spendingLimit = null;
     }
@@ -1936,6 +2401,268 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     throw new Error(`${fieldName} (decimal or stroops) is required`);
   };
 
+  // 24b. Challenge-Response Authentication Endpoints (Freighter Ed25519 + Passkey WebAuthn P-256)
+  app.post(
+    "/api/auth/challenge",
+    checkRateLimit,
+    (req: Request, res: Response) => {
+      const body = (req.body ?? {}) as {
+        kind?: string;
+        subject?: string;
+      };
+
+      const kind = body.kind;
+      if (
+        kind !== "freighter" &&
+        kind !== "passkey" &&
+        kind !== "passkey_recover"
+      ) {
+        res.status(400).json({
+          error:
+            "kind must be one of 'freighter', 'passkey', or 'passkey_recover'.",
+        });
+        return;
+      }
+
+      const rawSubject =
+        typeof body.subject === "string" ? body.subject.trim() : "";
+      let normalizedSubject = "";
+
+      if (kind === "freighter") {
+        if (!isValidGAddress(rawSubject)) {
+          res.status(400).json({
+            error:
+              "For kind='freighter', subject must be a valid Stellar G-address.",
+          });
+          return;
+        }
+        normalizedSubject = rawSubject;
+      } else if (kind === "passkey") {
+        const canon = canonicalizeBase64Url(rawSubject);
+        if (!canon) {
+          res.status(400).json({
+            error:
+              "For kind='passkey', subject must be a valid base64url credentialId.",
+          });
+          return;
+        }
+        normalizedSubject = canon;
+      } else {
+        if (!isValidCAddress(rawSubject)) {
+          res.status(400).json({
+            error:
+              "For kind='passkey_recover', subject must be a valid Stellar C-address.",
+          });
+          return;
+        }
+        normalizedSubject = rawSubject;
+      }
+
+      const nowUnix = Math.floor(Date.now() / 1000);
+      const expiresAtUnix = nowUnix + 300; // 5-minute TTL
+      const nonce = randomBytes(32).toString("base64url");
+      const message = `Previa Auth Challenge\nkind:${kind}\nsubject:${normalizedSubject}\nnonce:${nonce}\nexpires:${expiresAtUnix}`;
+
+      db.pruneExpiredAuthChallenges(nowUnix);
+      db.createAuthChallenge({
+        nonce,
+        kind,
+        subject: normalizedSubject,
+        payload: { message },
+        expiresAtUnix,
+      });
+
+      res.json({
+        nonce,
+        message,
+        expiresAtUnix,
+      });
+    },
+  );
+
+  app.post(
+    "/api/auth/freighter/verify",
+    checkRateLimit,
+    (req: Request, res: Response) => {
+      const body = (req.body ?? {}) as {
+        ownerPublicKey?: string;
+        nonce?: string;
+        signatureBase64?: string;
+      };
+
+      if (!isValidGAddress(body.ownerPublicKey)) {
+        res.status(400).json({
+          error: "ownerPublicKey must be a valid Stellar G-address.",
+        });
+        return;
+      }
+      if (typeof body.nonce !== "string" || !body.nonce.trim()) {
+        res.status(400).json({ error: "nonce is required." });
+        return;
+      }
+      if (
+        typeof body.signatureBase64 !== "string" ||
+        !body.signatureBase64.trim()
+      ) {
+        res.status(400).json({ error: "signatureBase64 is required." });
+        return;
+      }
+
+      const ownerPublicKey = body.ownerPublicKey.trim();
+      const consumed = db.consumeAuthChallenge(body.nonce.trim(), "freighter");
+      if (!consumed.ok) {
+        res.status(401).json({
+          error: consumed.reason,
+          reasonCode: consumed.reasonCode,
+        });
+        return;
+      }
+
+      if (consumed.challenge.subject !== ownerPublicKey) {
+        res.status(401).json({
+          error: "Challenge subject does not match ownerPublicKey.",
+        });
+        return;
+      }
+
+      const message =
+        typeof consumed.challenge.payload.message === "string"
+          ? consumed.challenge.payload.message
+          : `Previa Auth Challenge\nkind:freighter\nsubject:${ownerPublicKey}\nnonce:${consumed.challenge.nonce}\nexpires:${consumed.challenge.expiresAtUnix}`;
+
+      if (
+        !verifyFreighterEd25519Signature(
+          ownerPublicKey,
+          message,
+          body.signatureBase64,
+        )
+      ) {
+        res.status(401).json({
+          error: "Invalid Freighter Ed25519 signature.",
+        });
+        return;
+      }
+
+      const accounts = db.listUserSmartAccountsByOwner(ownerPublicKey);
+      const sessionToken =
+        accounts.length > 0
+          ? issueAccountSessionToken(accounts[0].smartAccountId)
+          : null;
+
+      res.json({
+        verified: true,
+        ownerPublicKey,
+        accounts,
+        sessionToken,
+      });
+    },
+  );
+
+  app.post(
+    "/api/auth/passkey/verify",
+    checkRateLimit,
+    (req: Request, res: Response) => {
+      const body = (req.body ?? {}) as {
+        credentialId?: string;
+        nonce?: string;
+        clientDataJSONBase64Url?: string;
+        authenticatorDataBase64Url?: string;
+        signatureBase64Url?: string;
+      };
+
+      const canonicalCredId =
+        typeof body.credentialId === "string"
+          ? canonicalizeBase64Url(body.credentialId)
+          : null;
+      if (!canonicalCredId) {
+        res.status(400).json({
+          error: "credentialId must be a valid base64url string.",
+        });
+        return;
+      }
+      if (typeof body.nonce !== "string" || !body.nonce.trim()) {
+        res.status(400).json({ error: "nonce is required." });
+        return;
+      }
+      if (
+        typeof body.clientDataJSONBase64Url !== "string" ||
+        typeof body.authenticatorDataBase64Url !== "string" ||
+        typeof body.signatureBase64Url !== "string"
+      ) {
+        res.status(400).json({
+          error:
+            "clientDataJSONBase64Url, authenticatorDataBase64Url, and signatureBase64Url are required.",
+        });
+        return;
+      }
+
+      const consumed = db.consumeAuthChallenge(body.nonce.trim(), "passkey");
+      if (!consumed.ok) {
+        res.status(401).json({
+          error: consumed.reason,
+          reasonCode: consumed.reasonCode,
+        });
+        return;
+      }
+
+      if (consumed.challenge.subject !== canonicalCredId) {
+        res.status(401).json({
+          error: "Challenge subject does not match credentialId.",
+        });
+        return;
+      }
+
+      const account = db.getUserSmartAccountByCredentialId(canonicalCredId);
+      if (!account || account.authType !== "passkey") {
+        res.status(404).json({
+          error: "No Passkey Smart Account found for this credentialId.",
+          canRecover: true,
+        });
+        return;
+      }
+      if (!account.passkeyPublicKeyHex) {
+        res.status(401).json({
+          error:
+            "Passkey public key is not stored for this account; please use /api/stellar/passkey/recover.",
+          canRecover: true,
+        });
+        return;
+      }
+
+      const verification = verifyWebAuthnP256Assertion({
+        publicKeyHex: account.passkeyPublicKeyHex,
+        expectedNonce: consumed.challenge.nonce,
+        clientDataJSONBase64Url: body.clientDataJSONBase64Url,
+        authenticatorDataBase64Url: body.authenticatorDataBase64Url,
+        signatureBase64Url: body.signatureBase64Url,
+      });
+      if (!verification.ok) {
+        res.status(401).json({ error: verification.error });
+        return;
+      }
+
+      let updatedAccount = account;
+      try {
+        const next = db.updatePasskeyCounter(
+          account.smartAccountId,
+          verification.signCount,
+        );
+        if (next) updatedAccount = next;
+      } catch (err) {
+        res.status(401).json({
+          error: err instanceof Error ? err.message : "Passkey counter check failed.",
+        });
+        return;
+      }
+
+      res.json({
+        verified: true,
+        account: updatedAccount,
+        sessionToken: issueAccountSessionToken(updatedAccount.smartAccountId),
+      });
+    },
+  );
+
   app.get("/api/stellar/user-accounts", (req: Request, res: Response) => {
     const owner =
       typeof req.query.owner === "string" ? req.query.owner.trim() : "";
@@ -1945,12 +2672,18 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       });
       return;
     }
-    const accounts = db.listUserSmartAccountsByOwner(owner);
-    const sessionToken =
-      accounts.length > 0
-        ? issueAccountSessionToken(accounts[0].smartAccountId)
-        : null;
-    res.json({ ownerPublicKey: owner, accounts, sessionToken });
+    const accounts = db
+      .listUserSmartAccountsByOwner(owner)
+      .filter((a) => a.authType === "freighter")
+      .map((a) => ({
+        smartAccountId: a.smartAccountId,
+        ownerPublicKey: a.ownerPublicKey,
+        ruleAttached: a.ruleAttached,
+        authType: a.authType,
+        deployStatus: a.deployStatus,
+        createdAt: a.createdAt,
+      }));
+    res.json({ ownerPublicKey: owner, accounts });
   });
 
   app.post(
@@ -1966,10 +2699,19 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         });
         return;
       }
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
       try {
         const result = await prepareDeployUserSmartAccount({
           ownerPublicKey: body.ownerPublicKey.trim(),
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(result);
       } catch (err) {
@@ -2032,6 +2774,16 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
       try {
         const result = await prepareAttachUserAgentRule({
           ownerPublicKey: body.ownerPublicKey.trim(),
@@ -2046,7 +2798,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             body.assetContractId?.trim() ||
             testnetConfig?.assetContractId ||
             STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json({
           ...result,
@@ -2100,6 +2852,16 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
       try {
         const result = await prepareFundSmartAccount({
           ownerPublicKey: body.ownerPublicKey.trim(),
@@ -2109,7 +2871,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             body.assetContractId?.trim() ||
             testnetConfig?.assetContractId ||
             STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(result);
       } catch (err) {
@@ -2148,14 +2910,25 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
 
       let newLimitStroops: bigint;
       try {
+        const rawBody = body as Record<string, unknown>;
         newLimitStroops = parseStroopsParam(
           body.newLimitStroops,
-          body.newLimitDecimal,
+          body.newLimitDecimal ?? rawBody.newDailyLimitDecimal,
           "newLimit",
         );
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
         });
         return;
       }
@@ -2169,7 +2942,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             typeof body.contextRuleId === "number" && body.contextRuleId >= 0
               ? Math.floor(body.contextRuleId)
               : undefined,
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(result);
       } catch (err) {
@@ -2198,27 +2971,107 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
+      let txSource = "";
+      try {
+        const parsedTx = TransactionBuilder.fromXDR(
+          body.signedXdr.trim(),
+          STELLAR_TESTNET.NETWORK_PASSPHRASE,
+        );
+        txSource =
+          "feeSource" in parsedTx
+            ? String(
+                (parsedTx as { innerTransaction?: { source?: string } })
+                  .innerTransaction?.source ?? parsedTx.feeSource,
+              )
+            : String(parsedTx.source);
+      } catch {
+        res.status(400).json({
+          error:
+            "Invalid signedXdr: must be a valid Stellar transaction envelope XDR.",
+        });
+        return;
+      }
+
+      const hasAccountIds =
+        isValidCAddress(body.smartAccountId) &&
+        isValidGAddress(body.ownerPublicKey);
+      const cleanSmartAccountId = hasAccountIds
+        ? body.smartAccountId!.trim()
+        : null;
+      const cleanOwnerPublicKey = hasAccountIds
+        ? body.ownerPublicKey!.trim()
+        : null;
+
+      if (cleanSmartAccountId && cleanOwnerPublicKey) {
+        const existingAccount = db.getUserSmartAccount(cleanSmartAccountId);
+        if (
+          existingAccount &&
+          (existingAccount.authType !== "freighter" ||
+            (existingAccount.ownerPublicKey &&
+              existingAccount.ownerPublicKey !== cleanOwnerPublicKey))
+        ) {
+          res.status(403).json({
+            error:
+              "Cannot overwrite ownerPublicKey for an existing Smart Account.",
+          });
+          return;
+        }
+        if (!existingAccount) {
+          db.registerPendingUserSmartAccount({
+            smartAccountId: cleanSmartAccountId,
+            authType: "freighter",
+            ownerPublicKey: cleanOwnerPublicKey,
+          });
+        }
+      }
+
       try {
         const submitted = await submitSignedSorobanXdr(
           body.signedXdr.trim(),
-          body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          resolvedRpcUrl,
         );
 
         let account = null;
-        if (
-          isValidCAddress(body.smartAccountId) &&
-          isValidGAddress(body.ownerPublicKey)
-        ) {
-          account = db.upsertUserSmartAccount({
-            smartAccountId: body.smartAccountId.trim(),
-            ownerPublicKey: body.ownerPublicKey.trim(),
-            ruleAttached: Boolean(body.ruleAttached),
-          });
+        if (cleanSmartAccountId && cleanOwnerPublicKey) {
+          account =
+            db.finalizeUserSmartAccount({
+              smartAccountId: cleanSmartAccountId,
+              deployStatus: "CONFIRMED",
+              ruleAttached: Boolean(body.ruleAttached),
+            }) ??
+            db.upsertUserSmartAccount({
+              smartAccountId: cleanSmartAccountId,
+              ownerPublicKey: cleanOwnerPublicKey,
+              ruleAttached: Boolean(body.ruleAttached),
+              deployStatus: "CONFIRMED",
+            });
         }
 
-        const sessionToken = account
-          ? issueAccountSessionToken(account.smartAccountId)
-          : null;
+        const hasExistingSession =
+          account !== null &&
+          verifyAccountSessionToken(
+            req.header("x-account-session"),
+            account.smartAccountId,
+          );
+        const txMatchesOwner =
+          account !== null &&
+          cleanOwnerPublicKey !== null &&
+          txSource === cleanOwnerPublicKey;
+
+        const sessionToken =
+          account && (hasExistingSession || txMatchesOwner)
+            ? issueAccountSessionToken(account.smartAccountId)
+            : null;
 
         res.json({
           ...submitted,
@@ -2226,6 +3079,15 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
           sessionToken,
         });
       } catch (err) {
+        if (cleanSmartAccountId) {
+          const existing = db.getUserSmartAccount(cleanSmartAccountId);
+          if (existing?.deployStatus === "PENDING") {
+            db.finalizeUserSmartAccount({
+              smartAccountId: cleanSmartAccountId,
+              deployStatus: "FAILED",
+            });
+          }
+        }
         const message = err instanceof Error ? err.message : String(err);
         res.status(502).json({
           error: `Failed to submit signed Soroban transaction: ${message}`,
@@ -2273,6 +3135,16 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
       try {
         const result = await prepareWithdrawFromSmartAccount({
           ownerPublicKey: body.ownerPublicKey.trim(),
@@ -2282,7 +3154,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             body.assetContractId?.trim() ||
             testnetConfig?.assetContractId ||
             STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(result);
       } catch (err) {
@@ -2317,6 +3189,16 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
       try {
         const result = await prepareRevokeAgentRule({
           ownerPublicKey: body.ownerPublicKey.trim(),
@@ -2325,7 +3207,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             typeof body.contextRuleId === "number" && body.contextRuleId >= 0
               ? Math.floor(body.contextRuleId)
               : undefined,
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(result);
       } catch (err) {
@@ -2366,12 +3248,22 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
       try {
         const result = await prepareAddBackupGuardian({
           ownerPublicKey: body.ownerPublicKey.trim(),
           smartAccountId: body.smartAccountId.trim(),
           guardianPublicKey: body.guardianPublicKey.trim(),
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(result);
       } catch (err) {
@@ -2403,14 +3295,23 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
           ? Number.parseInt(rawRuleId.trim(), 10)
           : undefined;
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(
+          typeof req.query.rpcUrl === "string" ? req.query.rpcUrl : undefined,
+        );
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
       try {
         const status = await getSmartAccountSecurityStatus({
           smartAccountId,
           contextRuleId: parsedRuleId,
-          rpcUrl:
-            typeof req.query.rpcUrl === "string" && req.query.rpcUrl.trim()
-              ? req.query.rpcUrl.trim()
-              : testnetConfig?.rpcUrl,
+          rpcUrl: resolvedRpcUrl,
         });
         res.json(status);
       } catch (err) {
@@ -2446,15 +3347,28 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         rpcUrl?: string;
       };
 
-      if (typeof body.publicKeyHex !== "string" || !body.publicKeyHex.trim()) {
-        res.status(400).json({ error: "publicKeyHex is required." });
+      const cleanPubKeyHex =
+        typeof body.publicKeyHex === "string"
+          ? body.publicKeyHex.trim().replace(/^0x/i, "")
+          : "";
+      if (
+        !/^[0-9a-fA-F]{130}$/.test(cleanPubKeyHex) ||
+        !cleanPubKeyHex.startsWith("04")
+      ) {
+        res.status(400).json({
+          error:
+            "publicKeyHex must be a 65-byte uncompressed secp256r1 public key (0x04...).",
+        });
         return;
       }
-      if (
-        typeof body.credentialIdBase64Url !== "string" ||
-        !body.credentialIdBase64Url.trim()
-      ) {
-        res.status(400).json({ error: "credentialIdBase64Url is required." });
+      const canonicalCredId =
+        typeof body.credentialIdBase64Url === "string"
+          ? canonicalizeBase64Url(body.credentialIdBase64Url)
+          : null;
+      if (!canonicalCredId) {
+        res.status(400).json({
+          error: "credentialIdBase64Url must be a valid base64url string.",
+        });
         return;
       }
 
@@ -2481,10 +3395,21 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
+      let deployedSmartAccountId: string | null = null;
       try {
         const deployed = await deployPasskeySmartAccount({
-          publicKeyHex: body.publicKeyHex.trim(),
-          credentialIdBase64Url: body.credentialIdBase64Url.trim(),
+          publicKeyHex: cleanPubKeyHex,
+          credentialIdBase64Url: canonicalCredId,
           agentPublicKey: resolvedAgentPub,
           spendingLimitStroops,
           periodLedgers:
@@ -2496,27 +3421,215 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             testnetConfig.assetContractId ||
             STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
           sponsorSecret: testnetConfig.facilitatorSecret,
-          rpcUrl: body.rpcUrl?.trim() || testnetConfig.rpcUrl,
+          deterministicSeed: canonicalCredId,
+          rpcUrl: resolvedRpcUrl,
+        });
+        deployedSmartAccountId = deployed.smartAccountId;
+
+        db.registerPendingUserSmartAccount({
+          smartAccountId: deployed.smartAccountId,
+          authType: "passkey",
+          credentialId: canonicalCredId,
+          passkeyPublicKeyHex: cleanPubKeyHex,
+          agentPublicKey: resolvedAgentPub,
         });
 
-        const account = db.upsertUserSmartAccount({
-          smartAccountId: deployed.smartAccountId,
-          ownerPublicKey: resolvedAgentPub,
-          ruleAttached: true,
-          authType: "passkey",
-          credentialId: deployed.credentialIdBase64Url,
-        });
+        const account =
+          db.finalizeUserSmartAccount({
+            smartAccountId: deployed.smartAccountId,
+            deployStatus: "CONFIRMED",
+            ruleAttached: true,
+            agentPublicKey: resolvedAgentPub,
+            passkeyPublicKeyHex: cleanPubKeyHex,
+          }) ??
+          db.upsertUserSmartAccount({
+            smartAccountId: deployed.smartAccountId,
+            ruleAttached: true,
+            authType: "passkey",
+            credentialId: canonicalCredId,
+            passkeyPublicKeyHex: cleanPubKeyHex,
+            agentPublicKey: resolvedAgentPub,
+            deployStatus: "CONFIRMED",
+          });
 
         res.json({
           ...deployed,
-          credentialId: deployed.credentialIdBase64Url,
+          credentialId: canonicalCredId,
           account,
           sessionToken: issueAccountSessionToken(account.smartAccountId),
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        if (deployedSmartAccountId) {
+          console.error(
+            `[EvidenceBudget Server] Passkey Smart Account ${deployedSmartAccountId} deployed on-chain but persistence failed: ${message}`,
+          );
+        }
         res.status(502).json({
           error: `Failed to deploy Passkey Smart Account: ${message}`,
+          ...(deployedSmartAccountId
+            ? { smartAccountId: deployedSmartAccountId, canRecover: true }
+            : {}),
+        });
+      }
+    },
+  );
+
+  app.post(
+    "/api/stellar/passkey/recover",
+    checkRateLimit,
+    async (req: Request, res: Response) => {
+      const body = (req.body ?? {}) as {
+        smartAccountId?: string;
+        credentialId?: string;
+        publicKeyHex?: string;
+        nonce?: string;
+        clientDataJSONBase64Url?: string;
+        authenticatorDataBase64Url?: string;
+        signatureBase64Url?: string;
+        rpcUrl?: string;
+      };
+
+      if (!isValidCAddress(body.smartAccountId)) {
+        res.status(400).json({
+          error: "smartAccountId must be a valid Stellar C-address.",
+        });
+        return;
+      }
+      const canonicalCredId =
+        typeof body.credentialId === "string"
+          ? canonicalizeBase64Url(body.credentialId)
+          : null;
+      if (!canonicalCredId) {
+        res.status(400).json({
+          error: "credentialId must be a valid base64url string.",
+        });
+        return;
+      }
+      const cleanPubKeyHex =
+        typeof body.publicKeyHex === "string"
+          ? body.publicKeyHex.trim().replace(/^0x/i, "")
+          : "";
+      if (
+        !/^[0-9a-fA-F]{130}$/.test(cleanPubKeyHex) ||
+        !cleanPubKeyHex.startsWith("04")
+      ) {
+        res.status(400).json({
+          error:
+            "publicKeyHex must be a 65-byte uncompressed secp256r1 public key (0x04...).",
+        });
+        return;
+      }
+      if (
+        typeof body.nonce !== "string" ||
+        !body.nonce.trim() ||
+        typeof body.clientDataJSONBase64Url !== "string" ||
+        typeof body.authenticatorDataBase64Url !== "string" ||
+        typeof body.signatureBase64Url !== "string"
+      ) {
+        res.status(400).json({
+          error:
+            "nonce, clientDataJSONBase64Url, authenticatorDataBase64Url, and signatureBase64Url are required.",
+        });
+        return;
+      }
+
+      let resolvedRpcUrl: string;
+      try {
+        resolvedRpcUrl = assertAllowedRpcUrl(body.rpcUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Disallowed rpcUrl.",
+        });
+        return;
+      }
+
+      const smartAccountId = body.smartAccountId.trim();
+
+      // 1. Consume single-use challenge
+      const consumed = db.consumeAuthChallenge(
+        body.nonce.trim(),
+        "passkey_recover",
+      );
+      if (!consumed.ok) {
+        res.status(401).json({
+          error: consumed.reason,
+          reasonCode: consumed.reasonCode,
+        });
+        return;
+      }
+      if (consumed.challenge.subject !== smartAccountId) {
+        res.status(401).json({
+          error: "Challenge subject does not match smartAccountId.",
+        });
+        return;
+      }
+
+      // 2. Verify WebAuthn P-256 assertion signature
+      const verification = verifyWebAuthnP256Assertion({
+        publicKeyHex: cleanPubKeyHex,
+        expectedNonce: consumed.challenge.nonce,
+        clientDataJSONBase64Url: body.clientDataJSONBase64Url,
+        authenticatorDataBase64Url: body.authenticatorDataBase64Url,
+        signatureBase64Url: body.signatureBase64Url,
+      });
+      if (!verification.ok) {
+        res.status(401).json({ error: verification.error });
+        return;
+      }
+
+      // 3. Verify on-chain that publicKeyHex is registered as an Admin (Default) signer on smartAccountId
+      try {
+        const onChainCheck = await verifyPasskeySignerOnChain(
+          resolvedRpcUrl,
+          smartAccountId,
+          cleanPubKeyHex,
+        );
+        if (!onChainCheck.verified) {
+          res.status(403).json({
+            error:
+              onChainCheck.reason ||
+              "Passkey public key is not registered as an admin signer on this Smart Account.",
+          });
+          return;
+        }
+      } catch (err) {
+        res.status(502).json({
+          error: `On-chain passkey signer verification failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return;
+      }
+
+      // 4. Recover account record and mint session token
+      try {
+        let account = db.recoverPasskeySmartAccount({
+          smartAccountId,
+          credentialId: canonicalCredId,
+          passkeyPublicKeyHex: cleanPubKeyHex,
+          agentPublicKey: agentPublicKey ?? null,
+          ruleAttached: true,
+          deployStatus: "CONFIRMED",
+        });
+
+        if (verification.signCount > 0) {
+          const updated = db.updatePasskeyCounter(
+            account.smartAccountId,
+            verification.signCount,
+          );
+          if (updated) account = updated;
+        }
+
+        res.json({
+          recovered: true,
+          account,
+          sessionToken: issueAccountSessionToken(account.smartAccountId),
+        });
+      } catch (err) {
+        res.status(409).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : "Failed to recover Passkey Smart Account.",
         });
       }
     },
@@ -2538,15 +3651,42 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     if (!account) {
       res.status(404).json({
         error: "No Passkey Smart Account found for this credentialId.",
+        canRecover: true,
       });
       return;
     }
 
     res.json({
-      account,
-      sessionToken: issueAccountSessionToken(account.smartAccountId),
+      found: true,
+      smartAccountId: account.smartAccountId,
+      credentialId: account.credentialId,
+      requiresWebAuthnVerify: true,
     });
   });
+
+  // Global 4-arg JSON error handler (never leak stack traces in production)
+  app.use(
+    (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      if (res.headersSent) return;
+      if (err instanceof RpcUrlNotAllowedError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      const status =
+        typeof (err as { status?: unknown })?.status === "number"
+          ? (err as { status: number }).status
+          : typeof (err as { statusCode?: unknown })?.statusCode === "number"
+            ? (err as { statusCode: number }).statusCode
+            : 500;
+      const message =
+        status >= 500 && process.env.NODE_ENV === "production"
+          ? "Internal server error"
+          : err instanceof Error
+            ? err.message
+            : "Request failed";
+      res.status(status).json({ error: message });
+    },
+  );
 
   return {
     app,

@@ -1,282 +1,319 @@
 <p align="center">
-  <img src="apps/web/public/previa-logo.jpg" alt="Previa logo" width="84" height="84" />
+  <img src="apps/web/public/previa-logo.jpg" alt="Previa" width="84" height="84" />
 </p>
 
-# Previa
-
-> **Pre-execution risk gate and Soroban-enforced spending guard for autonomous AI agents on Stellar.**  
-> Screen every swap or transfer before a single signature is produced — clean executes, risky blocks, uncertain waits for a human.  
-> *“We gave AI agents wallets. Previa gives them a pause button.”*
-
-[![Stellar](https://img.shields.io/badge/Stellar-Testnet%20%2B%20Mainnet%20Read--Only-black?logo=stellar&logoColor=white)](https://stellar.org)
-[![Soroban](https://img.shields.io/badge/Soroban-OpenZeppelin%20Smart%20Accounts%20v0.8.0-7B61FF)](https://github.com/OpenZeppelin/stellar-contracts)
-[![Policy](https://img.shields.io/badge/Guard-Rust%20SwapGuardPolicy%20%2B%20SpendingLimit-B68D40)](contracts/swap-guard-policy/src/lib.rs)
-[![Wallets](https://img.shields.io/badge/Custody-Passkey%20WebAuthn%20%7C%20Freighter-1C1A16)](apps/web/src/lib/passkey.ts)
-[![Next.js](https://img.shields.io/badge/Framework-Next.js%2015%20(App%20Router)-black?logo=next.js)](https://nextjs.org)
-[![Node](https://img.shields.io/badge/Runtime-Node.js%20%E2%89%A5%2022.13%20(SQLite)-339933?logo=node.js&logoColor=white)](package.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
----
-
-### Official Links & Verified Contracts
-
-* **Hackathon**: Stellar Hacks: Full Orbit (2026)
-* **Live App**: [`https://previa.expatq.lol`](https://previa.expatq.lol) *(local dev: `http://localhost:3005/demo`)*
-* **Judge Verification Page**: `/judge` (6 live checks) · **`/llms.txt`** (AI agent integration spec) · **`/receipt/sample`** (printable audit receipt)
-* **Demo Video**: [Watch on 𝕏](https://x.com/ExpatQ3/status/2137107697396842819?WB=as7VphInujtV0w36qFo&s=20)
-* **Live Testnet Demo Smart Account (`100.00 USDC` cap / `105.00 USDC` balance)**: [`CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY)
-* **OpenZeppelin v0.8.0 `SpendingLimit` Policy**: [`CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5`](https://stellar.expert/explorer/testnet/contract/CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5)
-* **Custom Rust `SwapGuardPolicy` Contract**: [`CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L`](https://stellar.expert/explorer/testnet/contract/CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L)
-* **Canonical `Ed25519Verifier`**: [`CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4`](https://stellar.expert/explorer/testnet/contract/CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4)
-
-> **Status & honesty note:** Previa runs live on **Stellar Testnet** (with Mainnet read-only Horizon/Soroban intel and SDEX reference quotes). Internal workspace packages still carry `@evidencebudget/*` names from an earlier prototype. Real-money mainnet execution is disabled.
+<h1 align="center">Previa</h1>
 
 <p align="center">
-  <img src="docs/screenshots/home.png" alt="Previa landing page — Decide before automation moves money" width="900" />
+  <strong>We gave AI agents wallets. Previa gives them a pause button.</strong>
+</p>
+
+<p align="center">
+  Pre-execution transaction risk gate and Soroban-enforced spending guard for autonomous agents and Stellar users.<br/>
+  Screen every swap and transfer before authorization — clean executes, risky blocks, uncertain waits for a human.
+</p>
+
+<p align="center">
+  <a href="https://previa.expatq.lol"><strong>Live App</strong></a> ·
+  <a href="https://previa.expatq.lol/demo"><strong>Interactive Demo</strong></a> ·
+  <a href="https://previa.expatq.lol/judge"><strong>Judge Verification (6 Checks)</strong></a> ·
+  <a href="https://x.com/ExpatQ3/status/2137107697396842819?WB=as7VphInujtV0w36qFo&s=20"><strong>Demo Video</strong></a> ·
+  <a href="apps/web/public/llms.txt"><strong>Agent API Spec (<code>llms.txt</code>)</strong></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="Previa landing page showing the three-outcome pre-execution gate" width="900" />
 </p>
 <p align="center">
-  <sub>Previa landing page showing the 3-outcome pre-execution gate preview (illustrative preview card; live Demo Sandbox uses <code>CATY2J…QNYY</code> at <code>100.00 USDC</code>).</sub>
+  <sub>Previa landing page with an illustrative 3-outcome gate preview. Live Testnet settlement runs on <code>https://previa.expatq.lol/demo</code> (pre-funded Testnet Smart Account, zero wallet required).</sub>
 </p>
 
 ---
 
-## Table of Contents
+## The Story
 
-- [What Previa Does & The Problem It Solves](#what-previa-does--the-problem-it-solves)
-  - [The Problem](#the-problem)
-  - [The Previa Solution](#the-previa-solution)
-  - [Why Previa Is Technically Unique (The Secret Sauce)](#why-previa-is-technically-unique-the-secret-sauce)
-- [The Core Architecture: Screen → Enforce → Settle & Prove](#the-core-architecture-screen--enforce--settle--prove)
-  - [1. Screen: Live Stellar Intelligence & Deterministic Risk Engine](#1-screen-live-stellar-intelligence--deterministic-risk-engine)
-  - [2. Enforce: Hybrid Policy Gate + On-Chain Soroban Guard](#2-enforce-hybrid-policy-gate--on-chain-soroban-guard)
-  - [3. Settle & Prove: Authorized Execution & Verifiable Receipts](#3-settle--prove-authorized-execution--verifiable-receipts)
-- [How Stellar Powers Every Layer of Previa](#how-stellar-powers-every-layer-of-previa)
-- [Threat Model: Who Holds Which Key vs. What They Can Do](#threat-model-who-holds-which-key-vs-what-they-can-do)
-- [Key Features](#key-features)
-- [Supported Standards & Protocols](#supported-standards--protocols)
-- [Verification & Proof Manifest](#verification--proof-manifest)
-- [User Guide: How to Use Previa](#user-guide-how-to-use-previa)
-  - [1. For Judges (2-Minute Zero-Wallet Demo)](#1-for-judges-2-minute-zero-wallet-demo)
-  - [2. For Real Users (Passkey Smart Account or Freighter)](#2-for-real-users-passkey-smart-account-or-freighter)
-- [Quick Start & Local Verification](#quick-start--local-verification)
-- [Security, Scope & Known Limitations](#security-scope--known-limitations)
-- [License & Credits](#license--credits)
+**Having enough money to execute a transaction does not mean the transaction should be executed.**
 
----
+Imagine Max, an automated agent managing routine vendor payouts and token swaps for an online business. *(Illustrative scenario — not an existing live customer integration.)*
 
-## What Previa Does & The Problem It Solves
+His owner gives him a wallet and permission to handle small, day-to-day transfers and swaps. Everything runs smoothly until Max is asked to swap into a token labeled `USDC` — issued by an unfamiliar Stellar account with `AUTH_CLAWBACK_ENABLED` turned on.
 
-### The Problem
+The ticker looks legitimate. The transaction is valid. The wallet has enough balance.  
+Should that swap execute?
 
-Giving AI agents and automated workflows access to crypto wallets solves the easy half of autonomous finance — **moving money**. It leaves the dangerous half wide open — **knowing when not to**.
+Later, Max prepares a legitimate payment that exceeds his automatic spending allowance. Should it be rejected outright, or should his owner be asked to approve it?
 
-Most agent wallets ask only one question before signing: *"Does this account have enough balance?"* That creates three failure traps:
+Giving automated agents wallets solves the easy half of autonomous finance: **moving money**.  
+It leaves the dangerous half wide open: **knowing when not to**.
 
-1. **The Blind-Signing Trap (Hidden Counterparty Risk)**  
-   On an open ledger, **anyone can mint a lookalike ticker** called `USDC` or `AQUA`. Worse, an issuer can enable **`AUTH_CLAWBACK_ENABLED`** or **`AUTH_REVOCABLE`** so tokens can be frozen or pulled back *after* you paid for them, or carry malicious tags on StellarExpert. A normal wallet simply puts up a *Sign* button.
+**That is why we built Previa.**
 
-2. **The Prompt-Is-Not-a-Vault Trap (Soft Limits Fail Under Pressure)**  
-   Writing *"never spend more than \$10 a day"* inside an AI prompt is not a security boundary. Prompts can be misunderstood, ignored, or manipulated by untrusted text. Without deterministic rules and an on-chain spending ceiling, a single bad call can drain the wallet.
+Previa sits between a structured **Swap** or **Send** request and transaction signing. It screens every counterparty and asset against live Stellar intelligence, evaluates deterministic risk and spending policies, and enforces the delegated agent's daily spending ceiling on-chain through an OpenZeppelin Soroban Smart Account.
 
-3. **The All-or-Nothing UX Trap (Friction vs. Risk)**  
-   Traditional wallets force a broken tradeoff: either hand an automated agent full signing keys and hope nothing goes wrong, or force a human to manually approve every 20-cent transfer — killing the point of automation. On top of that, thin SDEX liquidity can silently turn small swaps into heavy slippage losses.
+Routine transactions execute automatically. Hard security violations stop before signing. Uncertain or above-limit transactions pause and wait for a human.
 
 ---
 
-### The Previa Solution
+## The Problem
 
-> **“We gave AI agents wallets. Previa gives them a pause button.”**
+When a business owner or developer delegates financial tasks to an automated system, they face three structural failures:
 
-**Previa** is a **pre-execution risk gate and Soroban-enforced spending guard** built natively on Stellar. It sits between *wanting to send or swap* and *signing the transaction*.
+### 1. Transaction validity is not transaction safety
+On an open ledger, a transaction can be syntactically valid and fully funded while targeting an impersonated token ticker, an issuer with `AUTH_CLAWBACK_ENABLED` or `AUTH_REVOCABLE` flags, a community-flagged malicious account, or thin SDEX liquidity with severe slippage.
 
-Every requested action — whether initiated from the zero-wallet Demo Sandbox, a WebAuthn Passkey Smart Account, or a Freighter wallet — runs through a **5-step deterministic verification pipeline** and produces one of three clear, enforced outcomes:
+### 2. Instructions are not enforceable spending boundaries
+Writing *"never spend more than \$10 a day"* in an AI prompt or application config is not a cryptographic boundary. Without protocol-level spending ceilings and role separation, a misconfigured or manipulated agent with a raw signing key can drain the wallet.
 
-* **APPROVE (Clean & Inside Limits)** — Counterparty passes risk screening, slippage is inside bounds, and the amount is within your auto-approval limit. Previa settles automatically inside the Smart Account's delegated signer ceiling.
-* **REJECT (Hard Security or Policy Violation)** — A mandatory flag or hard cap trips (e.g., malicious StellarExpert tag, blocked clawback issuer, or exceeding your per-transaction max). Execution is **halted before signing**, every triggered reason is reported at once, and **humans cannot override a hard block**.
-* **HUMAN APPROVAL REQUIRED (Uncertain or Above Auto-Limit)** — Nothing is broken enough to hard-block, but the amount exceeds your automatic threshold or carries reviewable ambiguity. Previa pauses execution and creates an `ApprovalRequest` bound to the exact SHA-256 `approvalDigest` (300-second expiry).
-
----
-
-### Why Previa Is Technically Unique (The Secret Sauce)
-
-* **Zero LLM in the Authorization Path:** The Swap/Send workbench (`TransactionGateWorkbench.tsx`) is a purely deterministic interface. An optional LLM adapter (`packages/engine/src/llmAdapter.ts`) only writes short prose summaries in legacy flows and holds **zero authority** over risk scoring, policy checks, or signing.
-* **No Short-Circuit Evaluation:** Every risk check and policy rule runs even after the first failure, so users and auditors see *every* reason a transaction was blocked — never just the first one.
-* **Hard Blocks Cannot Be Overridden:** Unlike dashboards that show a warning banner and a *"Proceed anyway"* button, Previa separates hard `BLOCK` rules (no `ApprovalRequest` is ever created) from reviewable `ESCALATE` rules.
-* **Protocol-Level Role Separation:** Owner authority (Rule #0) and delegated agent authority (Rule #1) are enforced inside **OpenZeppelin v0.8.0 Soroban Smart Accounts** via `__check_auth`. Even if the server misbehaved, the Stellar ledger itself enforces the agent's daily cap.
-
-| Capability | Standard Wallet | Prompt-Only AI Guard | Unit Tests | **Previa** |
-|---|:---:|:---:|:---:|:---:|
-| Verifies exact issuer & `stellar.toml` | Manual | Unreliable | No | **Live Horizon + SEP-1 + StellarExpert** |
-| Screens `AUTH_CLAWBACK_ENABLED` & tags | Often buried | No | No | **Deterministic risk rules** |
-| Hard daily cap enforced on-chain | No | No | No | **Soroban OZ `SpendingLimit` + `__check_auth`** |
-| Escalates uncertain / large TXs cleanly | Every TX | Unreliable | No | **SHA-256 `approvalDigest` (300s TTL)** |
-| Blocks human override of hard risks | No | No | No | **Enforced in `policy.ts` & `orchestrator.ts`** |
+### 3. Manual approval does not scale
+Wallet owners are forced into an uncomfortable tradeoff: either grant broad signing authority and accept the risk, or manually approve every \$0.20 routine payout and lose the benefit of automation. A low-risk routine transfer should not require the same human friction as an unfamiliar token or an above-threshold payment.
 
 ---
 
-## The Core Architecture: Screen → Enforce → Settle & Prove
+## Introducing Previa
+
+Previa is a **deterministic pre-execution risk gate and spending authorization layer** for structured **Swap** and **Send** workflows on Stellar.
+
+It does **not** use a chatbot or natural-language prompt to authorize transactions. Users and supported REST callers submit structured transaction parameters (action type, asset code/issuer, amount, recipient or destination asset, max slippage), and Previa runs the same deterministic pipeline every time:
+
+1. **Submit a structured Swap or Send** via the web workbench (`/demo`, `/gate`) or REST API (`POST /api/transactions/scan`).
+2. **Gather live Stellar intelligence** from Horizon (account existence, flags, signers, order books, SDEX paths), SEP-1 `stellar.toml`, StellarExpert Directory, and Soroban RPC.
+3. **Score counterparty and market risk** deterministically (`riskEngine.ts`) without any LLM in the authorization loop.
+4. **Evaluate spending & security policies** (`policy.ts` — 9 hard `BLOCK` rules and 3 `ESCALATE` rules, evaluated without short-circuiting so every reason is surfaced).
+5. **Enforce the verdict** and record the decision and available settlement evidence.
+
+| Outcome | What Happens | Can a Human Override It in Previa? |
+|---|---|---|
+| **Approve** | Passes all mandatory risk checks and sits within the automatic spending threshold. Executes through the delegated Soroban Smart Account ceiling. | Automatic (within configured limits) |
+| **Reject** | Violates a mandatory security or hard spending rule (e.g., malicious tag, blocked clawback issuer, token impersonation, excessive slippage, per-tx or daily cap exceeded). Halted before signing. | **No.** Previa never creates an approval request for a hard `BLOCK`. *(A Rule #0 owner who holds their own wallet key outside Previa retains independent on-chain custody.)* |
+| **Human Approval Required** | No hard violation, but exceeds the automatic threshold or carries reviewable ambiguity (e.g., unverified domain metadata). Pauses on an `ApprovalRequest` bound to a SHA-256 `approvalDigest` (300s expiry). | **Yes** — authenticated account owner/operator can approve or block before expiry. |
+
+---
+
+## See It Working (2-Minute Judge Walkthrough)
+
+No wallet, extension, or Testnet faucet is required. The hosted Demo Sandbox runs on a pre-funded Stellar Testnet Smart Account (`CATY2J…QNYY` — **`105.00 USDC` balance**, **`100.00 USDC` 24h on-chain ceiling**, gas sponsored by the facilitator).
+
+- **Interactive Demo Sandbox:** [https://previa.expatq.lol/demo](https://previa.expatq.lol/demo)
+- **Judge Verification Suite (6 Live Checks):** [https://previa.expatq.lol/judge](https://previa.expatq.lol/judge)
+- **Demo Video:** [Watch on 𝕏](https://x.com/ExpatQ3/status/2137107697396842819?WB=as7VphInujtV0w36qFo&s=20)
+- **Policy & Soroban Guard:** [https://previa.expatq.lol/policy](https://previa.expatq.lol/policy)
+- **Activity & Audit Log:** [https://previa.expatq.lol/activity](https://previa.expatq.lol/activity)
+- **Sample Printable Receipt:** [https://previa.expatq.lol/receipt/sample](https://previa.expatq.lol/receipt/sample)
+
+<p align="center">
+  <img src="docs/screenshots/demo-sandbox.png" alt="Previa Demo Sandbox with Swap/Send workbench, live SDEX quote, and 5-step verification checklist" width="900" />
+</p>
+<p align="center">
+  <sub>Demo Sandbox (<code>/demo</code>): traditional Swap & Send workbench with live Horizon SDEX quotes and 5-step deterministic checklist.</sub>
+</p>
+
+### 2-Minute Judge Flow
+1. **Clean transaction (Approve):** Open `/demo`, select **Scenario A** (`Swap 0.20 USDC → XLM` or `Send ≤ 1.00 USDC`), and click **Scan & Evaluate**. All 5 checks pass.
+2. **Hard security block (Reject):** Select **Scenario B** (clawback-enabled Testnet issuer `GDYD5D…ULUYD`) or enter an amount above the `2.50 USDC` per-tx cap. Execution is blocked before signing with every triggered reason listed.
+3. **Human review gate (Escalate):** Select **Scenario C** (`Send` above the `1.00 USDC` auto-limit and within the `2.50 USDC` per-tx cap). Execution pauses on `AWAITING_HUMAN_APPROVAL` with a 300-second SHA-256 `approvalDigest`.
+4. **On-chain authorization proof:** Open `/judge` and click **Run all 6 checks** to observe 3 pre-execution policy outcomes (`REJECTED`, `REJECTED`, `AWAITING_HUMAN_APPROVAL`) plus 3 live Soroban `__check_auth` simulation refusals (`HostError: Error(Auth, InvalidAction)`).
+5. **Inspect evidence:** Open `/policy` to view live Soroban balances and limits, and `/activity` to inspect recorded verdicts and StellarExpert links.
+
+---
+
+## Proof That It Works
+
+### Proof A — Legitimate Testnet Smart Account Operations
+The Demo Smart Account [`CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY) is deployed on Stellar Testnet with OpenZeppelin v0.8.0 `SpendingLimit` attached to Rule #1 (`100.00 USDC` / 24h rolling window) and holds **`105.00 USDC` + `50.00 XLM`** (so an over-ceiling test of `101.00 USDC` hits the on-chain `SpendingLimit` policy rather than insufficient balance).
+- **Deploy TX:** [`7e2e385f…67872`](https://stellar.expert/explorer/testnet/tx/7e2e385f3b93a68101c61594d7195f1b375953f45aea2fb7b47b79c409767872) · **Rule #1 Attach TX:** [`dca33e50…76ace`](https://stellar.expert/explorer/testnet/tx/dca33e503d2ca2d11b25a8dc0ad09bda34b18cafb56b009928ae64ea26a76ace) · **Funding TXs:** [`19a7cd44…10575`](https://stellar.expert/explorer/testnet/tx/19a7cd4423cf77441c73739a265d67b84768e7a878668b87fb9da469c7210575), [`227614c2…dde07a`](https://stellar.expert/explorer/testnet/tx/227614c28b0539cdfdd84d32e9440c40167c3d38649365d32d31353509dde07a)
+
+### Proof B — Risky Transactions Blocked Before Signing
+Sending to Testnet clawback issuer [`GDYD5D…ULUYD`](https://stellar.expert/explorer/testnet/account/GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD) (flag TX [`8b741086…b77578`](https://stellar.expert/explorer/testnet/tx/8b7410865ce466ea0b0491059cbc25cf07f7c5b749a9ea798d9d5edc2bb77578)) triggers `CLAWBACK_ASSET_BLOCKED` in `policy.ts`. Signing is prevented, **no transaction is submitted to Stellar**, and the rejection record is persisted in SQLite (`tx_intents`, `tx_policy_verdicts`) and visible in `/activity`.
+
+### Proof C — Human Approval Bound to Canonical Parameters
+Transactions exceeding the automatic threshold (e.g., `1.50 USDC` when auto-limit is `1.00 USDC` and per-tx max is `2.50 USDC`) transition to `AWAITING_HUMAN_APPROVAL` and generate a `previa-approval-v2` SHA-256 `approvalDigest` binding source Smart Account, network, recipient, asset code/issuer/SAC ID, exact amount, `minBuyStroops`, `maxSlippageBps`, memo, quote ID, policy version, nonce, and 300-second expiry. Before execution, Previa re-verifies the digest, expiry, live SDEX quote slippage, blocklist status, and hard-reject status.
+
+<p align="center">
+  <img src="docs/screenshots/scenario-c-human.png" alt="Previa Scenario C paused on AWAITING_HUMAN_APPROVAL with SHA-256 approval digest" width="900" />
+</p>
+
+### Proof D — Soroban `__check_auth` Refuses Unauthorized Delegated Actions
+On `/judge` (`POST /api/stellar/enforce-demo`), Previa runs live Soroban RPC simulations signed by the delegated agent key (`Rule #1`) against `CATY2J…QNYY`:
+- **Overspend (`101.00 USDC` > `100.00 USDC` cap):** Refused by `SpendingLimit` (`HostError: Error(Auth, InvalidAction)`).
+- **Admin escalation (`add_signer`):** Refused by Smart Account `__check_auth` (`HostError: Error(Auth, InvalidAction)`).
+- **Unauthorized method (`approve()` on SAC):** Refused by `SpendingLimit` (`HostError: Error(Auth, InvalidAction)`).
+
+*(These are live Soroban RPC authorization simulations against the deployed Testnet Smart Account — no invalid transaction is committed to the ledger because Soroban rejects it during `__check_auth`.)*
+
+<p align="center">
+  <img src="docs/screenshots/judge.png" alt="Previa /judge verification page showing 3 pre-execution policy checks and 3 Soroban __check_auth refusals" width="900" />
+</p>
+<p align="center">
+  <sub><code>/judge</code> verification suite: 3 pre-execution policy checks (2 <code>REJECTED</code>, 1 <code>AWAITING_HUMAN_APPROVAL</code>) + 3 live Soroban <code>__check_auth</code> refusals.</sub>
+</p>
+
+---
+
+## Why Previa Is Different
+
+Existing tools solve individual pieces of the problem:
+- **Conventional wallets** (e.g., Freighter) give users full manual signing control, not delegated autonomous execution with automated risk gating.
+- **Transaction screening & simulation engines** (e.g., Blockaid, Blowfish) warn wallets about malicious dApps and drainers, but do not enforce protocol-level delegated spending caps or structured human-approval workflows on Stellar.
+- **Smart account spending policies** (e.g., Safe modules, Coinbase CDP Policy Engine, OpenZeppelin Stellar Smart Accounts) enforce hard on-chain spend limits, but do not evaluate live Horizon issuer flags, SEP-1 `stellar.toml` domain proof, StellarExpert tags, or SDEX slippage before signing.
+
+Previa combines **live Stellar counterparty intelligence**, **deterministic no-short-circuit policy evaluation**, **digest-bound human escalation**, and **OpenZeppelin Soroban Smart Account spending ceilings** in one workflow.
+
+| Capability | Conventional Wallet | Prompt-Only Agent Controls | Transaction Screening Tools | Smart Account Spending Policies | **Previa** |
+|---|---|---|---|---|---|
+| Structured Swap & Send workflow | Yes | Varies | Embedded in wallet/RPC | Via SDK/contract calls | **Yes (web workbench + REST)** |
+| Live Stellar issuer & `stellar.toml` screening | Manual | Unreliable | Mostly EVM-focused | No | **Yes (Horizon + SEP-1 + StellarExpert)** |
+| Deterministic risk & policy rules (no LLM auth) | No | No | Yes | Partial (spend/allowlist) | **Yes (9 BLOCK + 3 ESCALATE)** |
+| Selective human approval with digest & TTL | Every TX manually | Unreliable | Warning UI | Multisig / threshold | **Yes (SHA-256 v2 digest, 300s TTL)** |
+| On-chain delegated spending ceiling | No | No | No | Yes | **Yes (OZ v0.8.0 `SpendingLimit`)** |
+| Printable, explainable decision receipts | TX hash only | No | Alert summary | On-chain events | **Yes (`/receipt/[id]` + `/activity`)** |
+
+---
+
+## How It Works: Screen → Enforce → Settle & Prove
 
 ```mermaid
 flowchart LR
-    U[User / Wallet<br/>Passkey · Freighter · Demo] --> UI[Next.js 15 Web UI<br/>/demo · /gate · /policy · /activity]
-    UI --> API[Previa Orchestrator<br/>orchestrator.ts]
-    API --> INTEL[1. Screen<br/>Horizon · SEP-1 · StellarExpert · RPC · SDEX]
-    INTEL --> RISK[Deterministic Risk Engine<br/>riskEngine.ts]
-    RISK --> POL[2. Enforce<br/>9 BLOCK · 3 ESCALATE · Atomic SQLite Reserve]
-    POL -->|Hard BLOCK| REJ[REJECTED<br/>No Signing · No Override]
-    POL -->|Uncertain / Over Auto-Limit| HUM[Human Approval Queue<br/>SHA-256 Digest · 300s TTL]
-    HUM -->|Approved| EXEC[3. Settle & Prove<br/>Facilitator + Soroban Smart Account]
-    POL -->|APPROVE| EXEC
-    EXEC --> ST[Stellar Testnet<br/>Explorer TX Receipt & Audit Log]
+    U[User or REST Caller<br/>Demo · Passkey · Freighter] --> UI[Swap / Send Form or REST API]
+    UI --> SCR[1. Screen<br/>Horizon · SEP-1 · StellarExpert · RPC · SDEX]
+    SCR --> RISK[Deterministic Risk Engine<br/>riskEngine.ts]
+    RISK --> POL[2. Enforce<br/>9 BLOCK · 3 ESCALATE · SQLite BEGIN IMMEDIATE]
+    POL -->|Hard BLOCK| REJ[REJECTED<br/>Blocked Before Signing]
+    POL -->|Over Auto-Limit or Uncertain| HUM[AWAITING HUMAN APPROVAL<br/>SHA-256 Digest · 300s TTL]
+    HUM -->|Authenticated Owner Approves| EXEC[3. Settle & Prove<br/>Soroban Smart Account + Facilitator]
+    POL -->|Clean & Within Auto-Limit| EXEC
+    EXEC --> LEDGER[Stellar Testnet<br/>Explorer TX & Audit Receipt]
 ```
 
-### 1. Screen: Live Stellar Intelligence & Deterministic Risk Engine
-Before any transaction is evaluated against spending rules, `packages/server/src/stellarIntel.ts` and `packages/engine/src/riskEngine.ts` gather live state from Stellar:
-* Resolves `G...` accounts, `C...` Soroban contracts, `CODE:ISSUER` / `CODE-ISSUER` custom assets, and well-known tickers.
-* Fetches Horizon `/accounts` flags (`auth_required`, `auth_revocable`, `auth_clawback_enabled`, `auth_immutable`), signer count, subentries, `home_domain`, and recent transactions.
-* Parses **SEP-1 `stellar.toml`** behind an SSRF-safe public-domain filter (`isSafePublicDomain`).
-* Queries **StellarExpert Directory** tags for malicious-account flags (`STELLAR_EXPERT_MALICIOUS`).
-* Reads Soroban contract instance entries via RPC `getLedgerEntries`.
-* Queries live **Horizon SDEX `/paths/strict-send`** quotes and computes exact bigint `destMin` (`calculateMinBuyStroops`) from max slippage bps (falling back to Mainnet read-only reference quotes when Testnet liquidity is sparse).
-
-### 2. Enforce: Hybrid Policy Gate + On-Chain Soroban Guard
-`packages/server/src/policy.ts` runs **9 hard `BLOCK` rules** and **3 `ESCALATE` rules** in strict precedence order:
-* **Concurrency protection:** `db.reserveDailySpendAtomic` (`packages/server/src/db.ts:2395`) uses SQLite `BEGIN IMMEDIATE` to check `max(onChainSpent, dbSpent) + amount <= cap` before submitting.
-* **Automatic rollback on failure:** `db.releaseFailedExecution` (`db.ts:2473`) restores the reserved allowance if a transaction fails on-chain.
-* **Exact-term human approval:** Escalated requests create an `ApprovalRequest` bound to the SHA-256 `approvalDigest` (300-second expiry), re-verified before execution.
-* **On-chain ceiling:** OpenZeppelin v0.8.0 `SpendingLimit` (`CC3CEY…NYPA5`) enforces the delegated agent's daily `transfer()` cap directly inside Soroban `__check_auth`.
-
-### 3. Settle & Prove: Authorized Execution & Verifiable Receipts
-* **Transfers (`SEND`):** Executed from the Smart Account via delegated Ed25519 signing under the on-chain `SpendingLimit` policy (`executeVerifiedPayout`).
-* **Swaps (`SWAP`):** On Testnet with a live `horizon_sdex` quote, Previa transfers the sell token out of the Smart Account (enforcing OZ `SpendingLimit`), executes `Operation.pathPaymentStrictSend` with `destMin` on the facilitator, reconciles via Horizon, and returns the output asset to the Smart Account (`deliverAssetToSmartAccount`). When only a `mainnet_reference_quote` is available, execution is explicitly simulated (`sim_swap_*`).
-* **Audit trail:** Every evaluation, triggered flag, verdict, and Stellar Explorer transaction link is stored and surfaced in `/activity`.
+- **Screen (`stellarIntel.ts`, `riskEngine.ts`):** Resolves `G...`, `C...`, and `CODE:ISSUER` targets; fetches Horizon account flags, signers, and order-book depth; runs an SSRF-hardened structural SEP-1 `stellar.toml` parser (blocking private DNS/IPs and redirects); checks StellarExpert malicious tags; and quotes Horizon SDEX `/paths/strict-send` with exact bigint `destMin`.
+- **Enforce (`policy.ts`, `db.ts`, OZ `SpendingLimit`):** Runs 9 hard `BLOCK` rules and 3 `ESCALATE` rules without short-circuiting. Reserves daily spend atomically in SQLite (`BEGIN IMMEDIATE`), binds escalated requests to a canonical `previa-approval-v2` SHA-256 digest, and relies on Soroban `__check_auth` + OZ `SpendingLimit` as the hard on-chain ceiling for the delegated agent key.
+- **Settle & Prove (`orchestrator.ts`, `smartAccount.ts`, `swap.ts`):** Direct `SEND` transfers settle from the Smart Account via delegated Ed25519 signing under `SpendingLimit`. Live Testnet `SWAP` orders run a durable 3-leg saga (Smart Account → Facilitator transfer under `SpendingLimit` → Classic SDEX `pathPaymentStrictSend` with `destMin` → delivery back to Smart Account) with persisted refund and recovery states. When Testnet liquidity is absent, `mainnet_reference_quote` runs explicitly as a simulated swap (`sim_swap_*`).
 
 ---
 
-## How Stellar Powers Every Layer of Previa
+## Why Stellar?
 
-Previa does not treat Stellar as a replaceable payment rail. **Remove Stellar and every core guarantee disappears:**
+Remove Stellar and Previa's core security and usability guarantees disappear:
 
-| Stellar Primitive | Where Implemented | Role in Previa |
+| Stellar Capability | Where Implemented | Product Benefit |
 |---|---|---|
-| **OpenZeppelin v0.8.0 Smart Accounts + `__check_auth`** | `packages/stellar/src/smartAccount.ts` | Separates Owner Admin (Rule #0) from Delegated Agent (Rule #1) at the protocol layer |
-| **OZ `SpendingLimit` Policy (`CC3CEY…NYPA5`)** | `smartAccount.ts:422,892` | Enforces hard rolling `transfer()` caps on-chain even if the server or agent misbehaves |
-| **Custom Rust `SwapGuardPolicy` (`CBJZAL…M7T5L`)** | `contracts/swap-guard-policy/src/lib.rs` | Contract-level swap guard enforcing `max_per_tx`, `amount_out_min > 0`, recipient lock, and rolling period cap (8 Rust snapshot tests) |
-| **Horizon Accounts, Assets & Flags** | `packages/server/src/stellarIntel.ts` | Exposes live `auth_clawback_enabled`, `auth_revocable`, `home_domain`, signers, and order-book depth |
-| **SEP-1 `stellar.toml` & StellarExpert** | `packages/server/src/stellarIntel.ts` | Domain-proof verification and community malicious-account warnings |
-| **Horizon SDEX `/paths/strict-send`** | `packages/stellar/src/swap.ts` | Native path-payment quoting with exact bigint `destMin` slippage enforcement |
-| **WebAuthn Passkeys & Freighter** | `apps/web/src/lib/passkey.ts`, `freighter.ts` | Seedless biometric Smart Account onboarding alongside external Stellar wallet control |
-| **Facilitator Gas Sponsorship** | `packages/server/src/app.ts` | Covers Soroban/TX fees so judges and Passkey users can test immediately |
+| **OpenZeppelin v0.8.0 Smart Accounts + `__check_auth`** | `packages/stellar/src/smartAccount.ts` | Protocol-level separation between Owner (Rule #0 / Passkey Rule #2) and Delegated Agent (Rule #1) |
+| **OZ `SpendingLimit` Policy** | `smartAccount.ts` (`CC3CEY…NYPA5`) | Hard rolling 24h `transfer()` ceiling enforced by Soroban even if the backend or agent misbehaves |
+| **Horizon Account & Issuer Flags** | `packages/server/src/stellarIntel.ts` | Native exposure of `auth_clawback_enabled`, `auth_revocable`, `auth_required`, and signer counts before signing |
+| **SEP-1 `stellar.toml` & StellarExpert** | `packages/server/src/stellarIntel.ts` | Domain-proof issuer verification and community malicious-account tags |
+| **Horizon SDEX `/paths/strict-send`** | `packages/stellar/src/swap.ts` | Native path-payment quoting and `pathPaymentStrictSend` with exact bigint `destMin` slippage floor |
+| **WebAuthn Passkeys & Freighter** | `apps/web/src/lib/passkey.ts`, `freighter.ts` | Seedless biometric Smart Account creation alongside non-custodial Freighter wallet ownership |
+| **Gas Sponsorship** | `packages/server/src/app.ts` | Facilitator covers Soroban fees so judges and Passkey users can test with zero XLM setup |
 
-*Honest integration note:* Classic SDEX swaps currently execute via `pathPaymentStrictSend` on the facilitator after an OZ `SpendingLimit`-gated transfer from the Smart Account; they do **not** yet invoke the custom `SwapGuardPolicy` contract on-chain.
+*Honest scope disclosure on `SwapGuardPolicy`:* Our custom Rust contract [`CBJZAL…M7T5L`](https://stellar.expert/explorer/testnet/contract/CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L) (`contracts/swap-guard-policy/src/lib.rs`) is deployed on Testnet and hardened with **30 passing Rust unit tests** (including non-mocked auth checks, router contract verification, path/deadline checks, and storage TTL extensions). However, **it is not yet invoked by the live classic SDEX swap path**, which currently settles via the facilitator after an OZ `SpendingLimit`-gated transfer.
 
 ---
 
-## Threat Model: Who Holds Which Key vs. What They Can Do
+## Who Is Previa For?
 
-| Actor | Key / Authority Held | Can Do | Can Never Do |
+- **Initial target users — Developers building automated Stellar payment/treasury agents:** Need bounded execution and counterparty screening without trusting raw hot wallets or prompt-only guardrails. Supported today via the REST API (`POST /api/transactions/scan`, `GET /api/stellar/spending-limit`) and Soroban Smart Accounts; a dedicated TypeScript SDK and webhook approval callbacks are planned next.
+- **Businesses automating routine payouts:** Want small, verified vendor transfers to clear automatically while pausing above-limit or ambiguous payments for human sign-off. Supported today via `/policy`, `/gate`, and `/activity`.
+- **Everyday Stellar users:** Want pre-execution screening of custom `CODE:ISSUER` tokens, clawback flags, and slippage before signing via Passkey or Freighter.
+
+*(These describe target use cases and supported capabilities, not existing commercial customers or partnerships.)*
+
+---
+
+## Designed for Everyday Users
+
+- **Traditional Swap & Send Workbench (`/demo`, `/gate`):** Familiar asset selectors, custom `CODE:ISSUER` / `G...` / `C...` screening, live SDEX quote preview, and explicit `Auto-Execute` control.
+- **Passkey & Freighter Onboarding (`/login`):** Create a hardware-backed Passkey Smart Account (Face ID / Touch ID / Windows Hello) with WebAuthn challenge-response login and on-chain signer recovery, or connect Freighter as Rule #0 Owner.
+- **Clear Spending Controls (`/policy`):** Configure off-chain daily cap, per-tx max, human-approval threshold, max slippage, clawback blocking, and inspect live Soroban balances and on-chain ceilings.
+- **Explainable Receipts & History (`/activity`, `/receipt/[id]`):** Every decision records all 5 verification steps, triggered flags, and clickable StellarExpert explorer links.
+
+<p align="center">
+  <img src="docs/screenshots/policy-guard.png" alt="Previa Policy and Soroban Guard page showing live balances, daily ceiling, and risk controls" width="900" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/receipt.png" alt="Previa printable transaction audit receipt" width="760" />
+</p>
+
+---
+
+## Architecture & Trust Model
+
+Previa uses a **hybrid trust model**: Soroban enforces hard spending ceilings and role separation on-chain, while the Express + SQLite backend enforces rich risk screening, human approval digests, and multi-step swap coordination off-chain.
+
+| Security Mechanism | Off-Chain (Previa Backend / SQLite) | On-Chain (Stellar / Soroban) | Key Limitation |
 |---|---|---|---|
-| **User (Passkey / Freighter)** | Owner / Admin (Rule #0) | Deploy Smart Account, fund/withdraw, raise daily ceiling, revoke agent, approve escalated TXs | Override a hard security `BLOCK` rule |
-| **Delegated Agent** | Ed25519 signer (Rule #1) | Execute `transfer()` inside the Smart Account's `SpendingLimit` | Raise its cap, add signers, call `approve()`, bypass `__check_auth` |
-| **Facilitator (Server)** | Gas-sponsor key | Pay network fees & run approved SDEX swaps | Move user funds outside authorized policy flow |
-| **Risk & Policy Gate** | None (pure code) | Read Stellar state, score risk, enforce 9 `BLOCK` + 3 `ESCALATE` rules | Be persuaded or bypassed by an LLM prompt |
+| **Daily spending ceiling** | Atomic `BEGIN IMMEDIATE` reservation (`db.ts`) | **OZ `SpendingLimit` inside `__check_auth`** | Off-chain cap can be tighter; on-chain cap is the hard protocol ceiling |
+| **Delegated signer permissions** | Scoped session & operator auth (`app.ts`) | **Rule #1 `CallContract(SAC)` only** | Leaked `AGENT_SIGNER_SECRET` can bypass backend screening up to on-chain `SpendingLimit` |
+| **Owner authority** | Freighter Ed25519 / Passkey WebAuthn challenge-response | **Rule #0 (Freighter) / Rule #2 (Passkey)** | Passkey on-chain Rule #2 admin tx signing is not yet wired in the browser |
+| **Per-tx cap, clawback, issuer, malicious tags, human approval & 300s expiry** | **Enforced in `policy.ts` & `orchestrator.ts`** | Not enforced on-chain | Compromised backend could bypass off-chain screening up to the on-chain ceiling |
+| **Slippage protection (`destMin`)** | Pre-screened against `maxSlippageBps` | **`pathPaymentStrictSend` `destMin` on Horizon SDEX** | Only applies to live `horizon_sdex` quotes; `mainnet_reference_quote` is simulated |
+| **Swap settlement custody** | Durable 3-leg saga (`FUNDING` → `SWAP` → `DELIVERY` / `REFUND` / `RECOVERY_REQUIRED`) | Leg 1 governed by OZ `SpendingLimit` | **Facilitator temporarily custodies sell asset between Leg 1 and Leg 3** (non-atomic) |
 
 ---
 
-## Key Features
+## Security, Reliability & Limitations
 
-* **Zero-Wallet Judge Sandbox (`/demo`):** Pre-funded Testnet Smart Account (`CATY2J…QNYY`, `100.00 USDC` daily cap & balance, gas sponsored) so anyone can test Approve, Reject, and Human Approval in under 2 minutes.
-* **WebAuthn Passkey Smart Accounts (`/login`):** Create a hardware-backed Smart Account using Face ID, Touch ID, or Windows Hello — no browser extension or seed phrase required.
-* **Freighter Wallet Support (`/login`):** Connect an existing Stellar Testnet wallet as Rule #0 Owner to deploy, fund, raise on-chain ceilings, and revoke agents.
-* **Custom Asset Screening:** Paste any `G...`, `C...`, or `CODE:ISSUER` asset identifier alongside built-in tokens (`USDC`, `XLM`, `AQUA`).
-* **Policy & Spend Control Panel (`/policy`):** Live Soroban balances, on-chain ceiling, active daily cap, per-tx max, human-approval threshold, slippage cap, clawback blocking, and domain-proof toggle.
-* **Complete Decision Audit Log (`/activity`):** Inspect every decision, triggered flag, and clickable Stellar Expert transaction hash.
-
----
-
-## Supported Standards & Protocols
-
-* **Soroban Smart Contracts** & OpenZeppelin Stellar Contracts `v0.8.0` (`SmartAccount`, `SpendingLimit`, `Ed25519Verifier`)
-* **SEP-1** (`stellar.toml` domain verification) & **SEP-41** (Soroban token interface)
-* **Stellar Horizon SDEX** (`/paths/strict-send`, `pathPaymentStrictSend`)
-* **StellarExpert Directory API** (community tags & malicious-account screening)
-* **WebAuthn / FIDO2 Passkeys** & **Freighter Wallet API**
-* **x402** (retained in legacy/secondary prototype endpoints)
+- **Implemented hardening:** Freighter Ed25519 & Passkey WebAuthn P-256 single-use challenge-response auth (`/api/auth/challenge`, `/api/auth/freighter/verify`, `/api/auth/passkey/verify`, `/api/stellar/passkey/recover`); fail-closed production secrets (`SESSION_HMAC_SECRET`, `OPERATOR_API_KEY`); per-account data isolation (`account_address_registry`, scoped `/api/activity`, `/api/approvals`, `/api/policy`); SSRF-hardened DNS/redirect/size-capped SEP-1 TOML parser; Soroban `rpcUrl` allowlist; durable 3-leg swap saga with guarded reservation release; and 30 Rust tests on `SwapGuardPolicy`.
+- **Known limitations (disclosed honestly):**
+  - **Testnet-only live settlement:** Real-money Mainnet execution is disabled. Mainnet is read-only for Horizon/Soroban intelligence and SDEX reference quotes.
+  - **Not independently audited:** Automated tests (**151 passing**) are not a substitute for a third-party smart-contract and application security audit. Do not use with real production funds.
+  - **Facilitator custody window on swaps:** Classic SDEX swaps are 3-leg non-atomic operations; a compromised facilitator could misuse funds in transit between Leg 1 and Leg 3.
+  - **Custom `SwapGuardPolicy` not yet wired into live swaps:** Deployed standalone on Testnet; atomic Soroban DEX router integration is planned.
+  - **External agent integration is REST-only today:** No published SDK, MCP server, or webhook push notifications yet.
+  - **Legacy routes:** Earlier EvidenceBudget/x402 prototype endpoints (`/api/scenarios`, `/api/providers*`, `/api/research/*`, `/api/benchmark`, `/guard`, `/ledger`) remain in the repo and are archived in `docs/`.
 
 ---
 
-## Verification & Proof Manifest
+## Current Implementation Status
 
-| Claim | Implementation | Verification Evidence | Network | Status |
-|---|---|---|---|---|
-| OZ v0.8.0 Smart Account WASM | `packages/stellar/src/smartAccount.ts` | `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1` | Testnet | Verified |
-| OZ `SpendingLimit` Policy | `smartAccount.ts:422,892` | [`CC3CEY…NYPA5`](https://stellar.expert/explorer/testnet/contract/CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5) | Testnet | Verified |
-| Custom Rust `SwapGuardPolicy` | `contracts/swap-guard-policy/src/lib.rs` | [`CBJZAL…M7T5L`](https://stellar.expert/explorer/testnet/contract/CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L) · Deploy [`ee6c6159…88930`](https://stellar.expert/explorer/testnet/tx/ee6c6159e164147f49f629f4b190ea115c59f0b8155c15a9d2334477dff88930) · 8 snapshots | Testnet | Deployed (not yet called by classic SDEX path) |
-| Testnet Clawback Issuer | `stellarIntel.ts` / `riskEngine.ts` | [`GDYD5D…ULUYD`](https://stellar.expert/explorer/testnet/account/GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD) · Flag TX [`8b741086…b77578`](https://stellar.expert/explorer/testnet/tx/8b7410865ce466ea0b0491059cbc25cf07f7c5b749a9ea798d9d5edc2bb77578) | Testnet | Verified |
-| Demo Smart Account (`100.00 USDC` cap / `105.00 USDC` bal) | `.env` / `apps/web/src/lib/api.ts` | [`CATY2J…QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY) · Deploy [`7e2e385f…67872`](https://stellar.expert/explorer/testnet/tx/7e2e385f3b93a68101c61594d7195f1b375953f45aea2fb7b47b79c409767872) · Rule [`dca33e50…76ace`](https://stellar.expert/explorer/testnet/tx/dca33e503d2ca2d11b25a8dc0ad09bda34b18cafb56b009928ae64ea26a76ace) · Fund [`19a7cd44…10575`](https://stellar.expert/explorer/testnet/tx/19a7cd4423cf77441c73739a265d67b84768e7a878668b87fb9da469c7210575) · Top-up [`227614c2…dde07a`](https://stellar.expert/explorer/testnet/tx/227614c28b0539cdfdd84d32e9440c40167c3d38649365d32d31353509dde07a) | Testnet | Verified |
-| Live `/judge` Soroban `__check_auth` Refusals | `packages/stellar/src/smartAccount.ts:709` | `POST /api/stellar/enforce-demo` — `overspend`, `admin_escalation`, `unauthorized_method` all returned `REJECTED_ONCHAIN` (`HostError: Error(Auth, InvalidAction)`) | Testnet | Verified (`3/3` refused) |
-| Historical x402 Testnet Proofs | `packages/stellar/src/facilitator.ts` | [`31499e12…`](https://stellar.expert/explorer/testnet/tx/31499e126ed4822a30929a161aed3b6493908e9a7fe9aa32c78579da0e6fc0d5) · [`9710d6ca…`](https://stellar.expert/explorer/testnet/tx/9710d6ca20c51714ca6acc5cc19e518b6dedc3911cd5f1432283e54e642b78e1) · [`3ce04c89…`](https://stellar.expert/explorer/testnet/tx/3ce04c89ac3dcb0bca83a4142afd5084de0be0aa5ff46c77c3700cc220e1f313) | Testnet | Historical (prior x402 prototype) |
-| Offline Automated Test Suite | `package.json` workspaces | **86 passed / 0 failed / 86 total** (`shared` 7/7, `engine` 21/21, `server` 42/42, `benchmark` 4/4 via `npm test`; `stellar` offline 12/12 + 1 live suite skipped) | Offline | Verified passing |
-
----
-
-## User Guide: How to Use Previa
-
-### 1. For Judges (2-Minute Zero-Wallet Demo)
-<p align="center">
-  <img src="docs/screenshots/demo-sandbox.png" alt="Previa Demo Sandbox — 100 USDC daily cap, Scenarios A/B/C, live SDEX quote" width="900" />
-</p>
-
-1. Open **`http://localhost:3005/demo`** — no sign-in or wallet required.
-2. **Test Approve:** Run a small `SWAP` (`0.20 USDC → XLM`) or `SEND` `≤ 1.00 USDC` to a clean address. All 5 checks pass and settle on Testnet when a live SDEX route is available.
-3. **Test Hard Reject:** Try sending to Testnet clawback issuer `GDYD5D…ULUYD` or enter an amount above the `2.50 USDC` per-tx max. Previa blocks before signing with zero override button.
-4. **Test Human Approval:** Submit a clean `SEND` between `1.00 USDC` (auto-limit) and `2.50 USDC` (per-tx max), or an asset with reviewable ambiguity. Execution pauses on a 300-second `approvalDigest`-bound request.
-5. Open **`/policy`** to inspect the live `100.00 USDC` on-chain ceiling and **`/activity`** to view recorded verdicts and Explorer links.
-
-<p align="center">
-  <img src="docs/screenshots/policy-guard.png" alt="Previa Policy & Soroban Guard — CATY2J…QNYY 100 USDC ceiling" width="900" />
-</p>
-<p align="center">
-  <sub>Live <code>/policy</code> view displaying Soroban Smart Account <code>CATY2J…QNYY</code>, <code>SpendingLimit</code>, <code>SwapGuardPolicy</code>, <code>Ed25519Verifier</code>, <code>100 USDC</code> balance/ceiling, deterministic risk controls, and the 1-click <strong>Try to bypass this</strong> test.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/judge.png" alt="Previa /judge page — All 6 checks refused on-chain and in code" width="900" />
-</p>
-<p align="center">
-  <sub>Verified <code>/judge</code> run: 3/3 pre-execution policy gates (<code>REJECTED</code>, <code>REJECTED</code>, <code>AWAITING_HUMAN_APPROVAL</code>) + 3/3 live Soroban <code>__check_auth</code> refusals (<code>HostError: Error(Auth, InvalidAction)</code>).</sub>
-</p>
-<p align="center">
-  <img src="docs/screenshots/scenario-c-human.png" alt="Previa Scenario C — Human Approval Gate (AWAITING_HUMAN_APPROVAL)" width="900" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/receipt.png" alt="Previa standalone printable receipt" width="760" />
-</p>
-
-### 2. For Real Users (Passkey Smart Account or Freighter)
-1. Open **`/login`** and choose **Create with Passkey** (no wallet extension needed) or **Connect Freighter** (Stellar Testnet).
-2. Configure your starting daily limit and deploy your personal Soroban Smart Account (you hold Rule #0 Admin).
-3. Use **`/gate`** to screen and execute swaps/sends against your own Smart Account.
-4. Use **`/policy`** to adjust your daily cap, per-tx max, human-approval threshold, slippage cap, or revoke the delegated agent signer at any time.
-
-*(Other routes: `/` landing page · `/guard` and `/ledger` legacy prototype routes.)*
+| Feature | Implementation Status | Verification Status |
+|---|---|---|
+| Traditional Swap & Send workbench (`/demo`, `/gate`) | Implemented | Verified locally (`next build`) & live on `previa.expatq.lol` |
+| Deterministic risk screening & 9 `BLOCK` / 3 `ESCALATE` rules | Implemented | Verified offline (**121 Node tests**) & live Testnet |
+| Live Stellar intelligence (Horizon, SEP-1, StellarExpert, RPC) | Implemented | Verified offline (mocked) & live Testnet/Mainnet read-only |
+| Human approval queue (SHA-256 v2 digest, 300s TTL) | Implemented | Verified offline (regression tests) & live `/demo` / `/judge` |
+| On-chain OZ v0.8.0 `SpendingLimit` & delegated signer | Implemented & deployed | Verified live on Testnet (`CATY2J…QNYY`, `/judge`) |
+| Freighter & Passkey challenge-response auth + Passkey recovery | Implemented | Verified offline (Ed25519 + P-256 WebAuthn tests); live deploy pending |
+| External agent REST API (`POST /api/transactions/scan`, `llms.txt`) | Implemented (REST only; no SDK) | Verified offline & read-only live checks |
+| Live Testnet `SEND` & `horizon_sdex` `SWAP` (3-leg saga) | Implemented | Tested offline (saga/refund tests) & Testnet transfers |
+| Simulated `mainnet_reference_quote` swaps (`sim_swap_*`) | Implemented (explicitly labeled) | Verified offline & live `/demo` |
+| Custom Rust `SwapGuardPolicy` (`CBJZAL…M7T5L`) | Deployed standalone (not wired into classic SDEX) | Verified via **30 Rust unit tests** (`cargo test`) |
+| Passkey on-chain Rule #2 admin tx signing | Planned | Not yet implemented |
+| Mainnet financial execution | **Disabled** | Disabled by design |
 
 ---
 
-## Quick Start & Local Verification
+<details>
+<summary><strong>Supporting Proof Manifest (Verified Testnet Contracts & Transactions)</strong></summary>
 
-**Prerequisites:** Node.js `>= 22.13` (built-in `node:sqlite`), npm `>= 10`.
+| Artifact | Address / Hash | Network | Status |
+|---|---|---|---|
+| Demo Smart Account (`105.00 USDC` / `100.00 USDC` 24h cap) | [`CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY`](https://stellar.expert/explorer/testnet/contract/CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY) | Testnet | Live |
+| OZ v0.8.0 `SpendingLimit` Policy | [`CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5`](https://stellar.expert/explorer/testnet/contract/CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5) | Testnet | Active on Rule #1 |
+| Canonical `Ed25519Verifier` | [`CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4`](https://stellar.expert/explorer/testnet/contract/CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4) | Testnet | Active |
+| Custom Rust `SwapGuardPolicy` | [`CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L`](https://stellar.expert/explorer/testnet/contract/CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L) · Deploy [`ee6c6159…88930`](https://stellar.expert/explorer/testnet/tx/ee6c6159e164147f49f629f4b190ea115c59f0b8155c15a9d2334477dff88930) | Testnet | Deployed standalone |
+| Testnet Clawback Issuer (Scenario B) | [`GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD`](https://stellar.expert/explorer/testnet/account/GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD) · Flag TX [`8b741086…b77578`](https://stellar.expert/explorer/testnet/tx/8b7410865ce466ea0b0491059cbc25cf07f7c5b749a9ea798d9d5edc2bb77578) | Testnet | Live |
+| Historical x402 PoC Settlements | [`31499e12…`](https://stellar.expert/explorer/testnet/tx/31499e126ed4822a30929a161aed3b6493908e9a7fe9aa32c78579da0e6fc0d5) · [`9710d6ca…`](https://stellar.expert/explorer/testnet/tx/9710d6ca20c51714ca6acc5cc19e518b6dedc3911cd5f1432283e54e642b78e1) | Testnet | Historical prototype |
+
+</details>
+
+---
+
+## Getting Started
+
+**Requirements:** Node.js `>= 22.13` (uses built-in `node:sqlite`), npm `>= 10`, and optionally Rust/Cargo for Soroban contract tests.
+
+*(Note: internal workspace packages still retain `@evidencebudget/*` names from an earlier prototype to avoid unnecessary churn.)*
 
 ```bash
 git clone https://github.com/Expat-Q/Previa.git
 cd Previa
-npm install
-cp .env.example .env   # configure Testnet RPC, SMART_ACCOUNT_ID, and signer secrets
+npm ci
+cp .env.example .env   # set STELLAR_RPC_URL, SMART_ACCOUNT_ID, SESSION_HMAC_SECRET, OPERATOR_API_KEY
 npm run build
-npm test
+npm test               # 121 offline Node tests across shared, engine, stellar, server, benchmark
+npm run test:contracts # 30 Rust unit tests for contracts/swap-guard-policy
 ```
 
-Start the API server and Web UI (in two terminals):
+Run locally (two terminals):
 
 ```bash
 # Terminal 1 — API server (http://localhost:4000)
@@ -286,28 +323,47 @@ npm --workspace=@evidencebudget/server run start
 npm --workspace=@evidencebudget/web exec -- next start -p 3005
 ```
 
-Read-only check against the running API:
+### External Agent REST Example (Dry-Run Screen)
 
 ```bash
-curl -s http://localhost:4000/api/stellar/spending-limit
-```
+# 1. Read live Soroban SpendingLimit headroom
+curl -s "https://previa-78tw.onrender.com/api/stellar/spending-limit?smartAccountId=CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY"
 
-> **Production env vars (`NODE_ENV=production`):** Set `CORS_ORIGIN=https://previa.expatq.lol` (required — production disables CORS unless explicitly allowlisted) and `OPERATOR_API_KEY=<strong-random-secret>` to lock down operator policy endpoints. Attach a persistent disk for `DATABASE_PATH` so SQLite state survives redeploys.
+# 2. Screen a structured SEND without executing (autoExecute: false)
+curl -s -X POST "https://previa-78tw.onrender.com/api/transactions/scan" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "actionType": "SEND",
+    "network": "testnet",
+    "sourceAddress": "CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY",
+    "destinationAddress": "GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD",
+    "sourceAsset": {
+      "code": "USDC",
+      "issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+      "sacContractId": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "network": "testnet"
+    },
+    "amountDecimal": "0.50",
+    "smartAccountId": "CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY",
+    "autoExecute": false
+  }'
+```
 
 ---
 
-## Security, Scope & Known Limitations
+## Roadmap & Vision *(Planned Future Work)*
 
-* **Testnet-first prototype:** All live settlement happens on Stellar Testnet. Mainnet is read-only for Horizon/Soroban intel and SDEX reference quotes (`mainnet_reference_quote` simulates execution).
-* **Hybrid enforcement:** Daily `transfer()` caps and delegated signer permissions are enforced on-chain via OZ v0.8.0 `SpendingLimit` + `__check_auth`. The 9 `BLOCK` / 3 `ESCALATE` rules, SHA-256 `approvalDigest`, atomic `BEGIN IMMEDIATE` reservation, and failed-TX release run off-chain in SQLite (`packages/server/src/db.ts`).
-* **Classic SDEX vs. `SwapGuardPolicy`:** `SwapGuardPolicy` is deployed on Testnet with 8 Rust snapshot tests, but classic SDEX swaps currently settle via `pathPaymentStrictSend` on the facilitator after an OZ `SpendingLimit` transfer.
-* **Not audited:** Previa has not undergone a third-party security audit and is not intended for real-money production custody.
-* **Legacy endpoints:** Earlier VOI/x402 routes (`/api/scenarios`, `/api/providers*`, `/api/research/*`, `/api/benchmark`) remain mounted in `packages/server/src/app.ts` outside the primary Previa gate flow.
+- **Atomic Soroban DEX swaps under `SwapGuardPolicy`:** Wire live swaps directly into a Soroban AMM router so `SwapGuardPolicy` enforces slippage and recipient locks on-chain without facilitator custody.
+- **On-chain Passkey Rule #2 signing:** Enable browser WebAuthn assertions to sign Soroban admin transactions (limit updates, withdrawals, agent revocation) directly.
+- **Agent SDK & approval webhooks:** Publish a lightweight TypeScript client and webhook notifications for autonomous agent runtimes.
+- **Independent security audit & Mainnet rollout:** Third-party audit of contracts, session auth, and custody boundaries prior to any Mainnet activation.
+
+> **Autonomous finance should give agents the freedom to transact, not the freedom to ignore financial boundaries.**
 
 ---
 
 ## License & Credits
 
-* **License:** Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details.
-* **Built with:** Stellar Soroban, OpenZeppelin Stellar Contracts `v0.8.0`, Stellar Smart Account Kit, Horizon SDEX, SEP-1, StellarExpert, Next.js 15, Node.js `node:sqlite`.
-* **Team:** *Add contributor names & handles before final submission.*
+- **License:** MIT ([`LICENSE`](LICENSE))
+- **Built with:** Stellar Soroban, OpenZeppelin Stellar Contracts `v0.8.0`, Horizon SDEX, SEP-1, StellarExpert, Next.js 15, Node.js `node:sqlite`.
+- **Team:** <!-- TODO: Replace with contributor names & handles before DoraHacks submission -->

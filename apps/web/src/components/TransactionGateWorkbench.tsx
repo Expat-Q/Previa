@@ -176,7 +176,8 @@ function GateWorkbenchInner({
   const [amountDecimal, setAmountDecimal] = useState("0.20");
   const [recipient, setRecipient] = useState<string>(USDC_ISSUER);
   const [mode, setMode] = useState<SessionMode>("testnet");
-  const [autoExecute, setAutoExecute] = useState(true);
+  // Default autoExecute OFF on shared Demo Sandbox to avoid accidental state mutation; ON in personal mode
+  const [autoExecute, setAutoExecute] = useState(!isDemo);
   const [activeScenario, setActiveScenario] = useState<"A" | "B" | "C" | null>(
     "A",
   );
@@ -1143,11 +1144,24 @@ function GateWorkbenchInner({
           {/* Auto-Execute Switch */}
           <div className="mt-5 flex items-center justify-between border-t border-[var(--rule-soft)] pt-4">
             <div>
-              <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink)]">
-                Auto-Execute Approved
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink)]">
+                <span>Auto-Execute Approved</span>
+                <span
+                  className={`border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] ${
+                    autoExecute
+                      ? "border-[var(--ok)]/40 bg-[var(--ok)]/10 text-[var(--ok)]"
+                      : "border-[var(--rule)] bg-[var(--surface)] text-[var(--ink-dim)]"
+                  }`}
+                >
+                  {autoExecute ? "ON · LIVE SETTLE" : "OFF · DRY-RUN"}
+                </span>
               </div>
-              <div className="text-[11px] text-[var(--ink-dim)]">
-                Immediately settle via Smart Account if policy returns APPROVE
+              <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+                {autoExecute
+                  ? "Immediately settles via Smart Account when policy returns APPROVE"
+                  : isDemo
+                    ? "Safe dry-run on shared sandbox — toggle ON to execute live on Testnet"
+                    : "Evaluates risk & policy only without submitting an on-chain transaction"}
               </div>
             </div>
             <button
@@ -1329,9 +1343,88 @@ function GateWorkbenchInner({
                         )}
                       </div>
                     )}
+                    {scanResult.receipt?.settlementStage && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--rule-soft)] bg-[var(--bg)] px-3 py-2 text-[11px]">
+                        <span className="text-[var(--ink-faint)]">
+                          SETTLEMENT STAGE
+                        </span>
+                        <span className="font-semibold text-[var(--ink)]">
+                          {scanResult.receipt.settlementStage}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
+
+              {/* TX_FAILED / SAGA RECOVERY OR REFUND STATUS */}
+              {(scanResult.intent.state === "TX_FAILED" ||
+                scanResult.receipt?.settlementStage === "RECOVERY_REQUIRED" ||
+                scanResult.receipt?.settlementStage === "REFUND_CONFIRMED") &&
+                scanResult.receipt && (
+                  <div
+                    className={`mt-4 space-y-2 border p-3 font-mono text-xs ${
+                      scanResult.receipt.settlementStage === "REFUND_CONFIRMED"
+                        ? "border-[var(--review)]/45 bg-[var(--review)]/10 text-[var(--review)]"
+                        : "border-[var(--reject)]/45 bg-[var(--reject)]/10 text-[var(--reject)]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                      <span>
+                        {scanResult.receipt.settlementStage ===
+                        "RECOVERY_REQUIRED"
+                          ? "RECOVERY REQUIRED — PARTIAL SETTLEMENT"
+                          : scanResult.receipt.settlementStage ===
+                              "REFUND_CONFIRMED"
+                            ? "SWAP FAILED — REFUND CONFIRMED"
+                            : "EXECUTION FAILED"}
+                      </span>
+                      {scanResult.receipt.settlementStage && (
+                        <span className="border border-current/35 px-1.5 py-0.5 text-[10px]">
+                          {scanResult.receipt.settlementStage}
+                        </span>
+                      )}
+                    </div>
+                    {scanResult.receipt.errorMessage && (
+                      <div className="break-words text-[11px] opacity-90">
+                        {scanResult.receipt.errorMessage}
+                      </div>
+                    )}
+                    {scanResult.receipt.recoveryNotes && (
+                      <div className="break-words text-[11px] text-[var(--ink)]">
+                        <span className="font-semibold">RECOVERY NOTES: </span>
+                        {scanResult.receipt.recoveryNotes}
+                      </div>
+                    )}
+                    {scanResult.receipt.refundTxHash && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-current/20 pt-2 text-[11px]">
+                        <span>REFUND TX</span>
+                        {isLiveStellarTx(scanResult.receipt.refundTxHash) ? (
+                          <a
+                            href={stellarTxUrl(
+                              scanResult.receipt.refundTxHash,
+                              scanResult.intent.network,
+                            )}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="link-editorial inline-flex items-center gap-1 font-semibold underline"
+                          >
+                            {truncateAddress(
+                              scanResult.receipt.refundTxHash,
+                              8,
+                              6,
+                            )}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="break-all">
+                            {scanResult.receipt.refundTxHash}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* REJECTED / TX_CANCELLED */}
               {(scanResult.intent.state === "REJECTED" ||

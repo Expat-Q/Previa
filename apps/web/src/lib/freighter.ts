@@ -3,6 +3,7 @@ import {
   getNetwork,
   isConnected,
   requestAccess,
+  signMessage,
   signTransaction,
 } from "@stellar/freighter-api";
 import { api } from "./api";
@@ -320,4 +321,57 @@ export async function signTxWithFreighter(
     throw new Error("Freighter did not return a signed transaction.");
   }
   return res.signedTxXdr;
+}
+
+export async function signMessageWithFreighter(
+  message: string,
+  ownerPublicKey: string,
+): Promise<string> {
+  if (typeof signMessage !== "function") {
+    throw new Error(
+      "Your Freighter extension does not support message signing (SEP-53). Please update Freighter to sign in.",
+    );
+  }
+
+  let res: Awaited<ReturnType<typeof signMessage>>;
+  try {
+    res = await signMessage(message, {
+      address: ownerPublicKey,
+      networkPassphrase: TESTNET_NETWORK_PASSPHRASE,
+    });
+  } catch (err) {
+    throw new Error(
+      extractFreighterError(
+        err,
+        "Freighter message signing is unavailable or was rejected. Update Freighter to the latest version.",
+      ),
+    );
+  }
+
+  if (res.error) {
+    throw new Error(
+      extractFreighterError(
+        res.error,
+        "Freighter rejected the sign-in message.",
+      ),
+    );
+  }
+
+  const raw = res.signedMessage;
+  if (!raw) {
+    throw new Error(
+      "Freighter did not return a signed message. Please update Freighter or try again.",
+    );
+  }
+
+  if (typeof raw === "string") {
+    return raw;
+  }
+
+  const bytes = new Uint8Array(raw);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }

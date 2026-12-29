@@ -8,7 +8,7 @@ import {
 } from "@/lib/api";
 
 const VERIFIED_SETTLEMENT_TX =
-  "18102f6e825f34e506fbe914b5b36ea4631c9cbd737ac0e9765c383f68b6db5f";
+  "227614c28b0539cdfdd84d32e9440c40167c3d38649365d32d31353509dde07a";
 
 export function AppFooter() {
   return (
@@ -49,7 +49,7 @@ export function AppFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="/gate" className="link-editorial">
+                <Link href="/demo" className="link-editorial">
                   Transaction Risk Gate
                 </Link>
               </li>

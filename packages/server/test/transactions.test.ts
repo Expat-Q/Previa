@@ -2,6 +2,7 @@ import { describe, it, after, before } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
+import { Keypair } from "@stellar/stellar-sdk";
 import { STELLAR_TESTNET } from "@evidencebudget/shared";
 import { EvidenceBudgetDB } from "../src/db.js";
 import { createApp } from "../src/app.js";
@@ -794,25 +795,27 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
     }
   });
 
-  it("12. user_smart_accounts DB persistence, GET /api/stellar/user-accounts, /api/health agentPublicKey & scan smartAccountId", async () => {
+  it("12. user_smart_accounts DB persistence, GET /api/stellar/user-accounts (no sessionToken), Freighter challenge-response auth & scan smartAccountId", async () => {
     clawbackMode = false;
     const { db, baseUrl } = await startTestServer();
     const validContractId = STELLAR_TESTNET.USDC_SAC_CONTRACT_ID;
+    const ownerKp = Keypair.random();
+    const ownerPub = ownerKp.publicKey();
 
     // 12a. DB upsert & list by owner
     const deployed = db.upsertUserSmartAccount({
       smartAccountId: validContractId,
-      ownerPublicKey: VALID_G_SOURCE,
+      ownerPublicKey: ownerPub,
       ruleAttached: false,
     });
     assert.equal(deployed.smartAccountId, validContractId);
-    assert.equal(deployed.ownerPublicKey, VALID_G_SOURCE);
+    assert.equal(deployed.ownerPublicKey, ownerPub);
     assert.equal(deployed.ruleAttached, false);
 
     // Upgrade ruleAttached to true
     const attached = db.upsertUserSmartAccount({
       smartAccountId: validContractId,
-      ownerPublicKey: VALID_G_SOURCE,
+      ownerPublicKey: ownerPub,
       ruleAttached: true,
     });
     assert.equal(attached.ruleAttached, true);
@@ -820,12 +823,13 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
     // Subsequent upsert without ruleAttached=true preserves ruleAttached=true
     const preserved = db.upsertUserSmartAccount({
       smartAccountId: validContractId,
-      ownerPublicKey: VALID_G_SOURCE,
+      ownerPublicKey: ownerPub,
     });
     assert.equal(preserved.ruleAttached, true);
 
+    // GET /api/stellar/user-accounts MUST NOT return a sessionToken
     const listRes = await fetch(
-      `${baseUrl}/api/stellar/user-accounts?owner=${encodeURIComponent(VALID_G_SOURCE)}`,
+      `${baseUrl}/api/stellar/user-accounts?owner=${encodeURIComponent(ownerPub)}`,
     );
     assert.equal(listRes.status, 200);
     const listBody = (await listRes.json()) as {
@@ -833,11 +837,49 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
       accounts: Array<{ smartAccountId: string; ruleAttached: boolean }>;
       sessionToken?: string | null;
     };
-    assert.equal(listBody.ownerPublicKey, VALID_G_SOURCE);
+    assert.equal(listBody.ownerPublicKey, ownerPub);
     assert.equal(listBody.accounts.length, 1);
     assert.equal(listBody.accounts[0]?.smartAccountId, validContractId);
     assert.equal(listBody.accounts[0]?.ruleAttached, true);
-    assert.ok(listBody.sessionToken);
+    assert.equal("sessionToken" in listBody, false);
+    assert.equal(listBody.sessionToken, undefined);
+
+    // Obtain a real sessionToken via POST /api/auth/challenge + Freighter Ed25519 signature
+    const challengeRes = await fetch(`${baseUrl}/api/auth/challenge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "freighter", subject: ownerPub }),
+    });
+    assert.equal(challengeRes.status, 200);
+    const challengeBody = (await challengeRes.json()) as {
+      nonce: string;
+      message: string;
+      expiresAtUnix: number;
+    };
+    assert.ok(challengeBody.nonce);
+    assert.ok(challengeBody.message.includes(challengeBody.nonce));
+
+    const sigBase64 = Buffer.from(
+      ownerKp.sign(Buffer.from(challengeBody.message, "utf8")),
+    ).toString("base64");
+    const verifyRes = await fetch(`${baseUrl}/api/auth/freighter/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ownerPublicKey: ownerPub,
+        nonce: challengeBody.nonce,
+        signatureBase64: sigBase64,
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyBody = (await verifyRes.json()) as {
+      verified: boolean;
+      sessionToken: string | null;
+      accounts: Array<{ smartAccountId: string }>;
+    };
+    assert.equal(verifyBody.verified, true);
+    assert.ok(verifyBody.sessionToken);
+    assert.equal(verifyBody.accounts.length, 1);
 
     // 12b. GET /api/health includes agentPublicKey (null when disableTestnet=true)
     const healthRes = await fetch(`${baseUrl}/api/health`);
@@ -852,7 +894,7 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
       body: JSON.stringify({
         actionType: "SEND",
         network: "testnet",
-        sourceAddress: VALID_G_SOURCE,
+        sourceAddress: ownerPub,
         destinationAddress: VALID_G_DEST_CLEAN,
         sourceAsset: {
           code: "XLM",
@@ -873,7 +915,7 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
       body: JSON.stringify({
         actionType: "SEND",
         network: "testnet",
-        sourceAddress: VALID_G_SOURCE,
+        sourceAddress: ownerPub,
         destinationAddress: VALID_G_DEST_CLEAN,
         sourceAsset: {
           code: "XLM",
@@ -892,12 +934,12 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-account-session": listBody.sessionToken!,
+        "x-account-session": verifyBody.sessionToken!,
       },
       body: JSON.stringify({
         actionType: "SEND",
         network: "testnet",
-        sourceAddress: VALID_G_SOURCE,
+        sourceAddress: ownerPub,
         destinationAddress: VALID_G_DEST_CLEAN,
         sourceAsset: {
           code: "XLM",
@@ -913,22 +955,26 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
     assert.equal(goodScanRes.status, 201);
   });
 
-  it("13. user_smart_accounts passkey credentialId persistence & GET /api/stellar/passkey/lookup", async () => {
+  it("13. user_smart_accounts passkey lookup (no sessionToken, requiresWebAuthnVerify) & DB-01 isolation from user-accounts", async () => {
     clawbackMode = false;
     const { db, baseUrl } = await startTestServer();
     const passkeyContractId = STELLAR_TESTNET.XLM_SAC_CONTRACT_ID;
     const credentialId = "dGVzdC1wYXNza2V5LWNyZWRlbnRpYWwtaWQtMTIz";
+    const agentPub = Keypair.random().publicKey();
 
-    // Persist a passkey-backed Smart Account
+    // Persist a passkey-backed Smart Account (DB-01: owner_public_key is never set to agentPub)
     const saved = db.upsertUserSmartAccount({
       smartAccountId: passkeyContractId,
-      ownerPublicKey: VALID_G_SOURCE,
+      ownerPublicKey: agentPub,
+      agentPublicKey: agentPub,
       ruleAttached: true,
       authType: "passkey",
       credentialId,
     });
     assert.equal(saved.smartAccountId, passkeyContractId);
     assert.equal(saved.authType, "passkey");
+    assert.equal(saved.ownerPublicKey, "");
+    assert.equal(saved.agentPublicKey, agentPub);
     assert.equal(saved.credentialId, credentialId);
     assert.equal(saved.ruleAttached, true);
 
@@ -937,6 +983,19 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
     assert.equal(byCred.smartAccountId, passkeyContractId);
     assert.equal(byCred.authType, "passkey");
     assert.equal(byCred.credentialId, credentialId);
+
+    // DB-01: Passkey accounts must NEVER be returned by GET /api/stellar/user-accounts?owner=<agentPub>
+    const userAccountsRes = await fetch(
+      `${baseUrl}/api/stellar/user-accounts?owner=${encodeURIComponent(agentPub)}`,
+    );
+    assert.equal(userAccountsRes.status, 200);
+    const userAccountsBody = (await userAccountsRes.json()) as {
+      ownerPublicKey: string;
+      accounts: Array<{ smartAccountId: string }>;
+      sessionToken?: string;
+    };
+    assert.equal(userAccountsBody.accounts.length, 0);
+    assert.equal("sessionToken" in userAccountsBody, false);
 
     // 400 when credentialId query param is missing
     const missingRes = await fetch(`${baseUrl}/api/stellar/passkey/lookup`);
@@ -948,24 +1007,24 @@ describe("EvidenceBudget Server — Transaction Guard, Approvals, Policy & Activ
     );
     assert.equal(notFoundRes.status, 404);
 
-    // 200 when credentialId matches
+    // 200 when credentialId matches — MUST NOT return sessionToken
     const lookupRes = await fetch(
       `${baseUrl}/api/stellar/passkey/lookup?credentialId=${encodeURIComponent(credentialId)}`,
     );
     assert.equal(lookupRes.status, 200);
     const lookupBody = (await lookupRes.json()) as {
-      account: {
-        smartAccountId: string;
-        ownerPublicKey: string;
-        ruleAttached: boolean;
-        authType: string;
-        credentialId: string | null;
-      };
+      found: boolean;
+      smartAccountId: string;
+      credentialId: string | null;
+      requiresWebAuthnVerify: boolean;
+      sessionToken?: string;
     };
-    assert.equal(lookupBody.account.smartAccountId, passkeyContractId);
-    assert.equal(lookupBody.account.ownerPublicKey, VALID_G_SOURCE);
-    assert.equal(lookupBody.account.ruleAttached, true);
-    assert.equal(lookupBody.account.authType, "passkey");
-    assert.equal(lookupBody.account.credentialId, credentialId);
+    assert.equal("sessionToken" in lookupBody, false);
+    assert.deepEqual(lookupBody, {
+      found: true,
+      smartAccountId: passkeyContractId,
+      credentialId,
+      requiresWebAuthnVerify: true,
+    });
   });
 });

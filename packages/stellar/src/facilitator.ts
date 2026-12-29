@@ -25,7 +25,7 @@ export interface SmartAccountFacilitatorOptions {
   verbose?: boolean;
 }
 
-interface SimulationDiagnosticEventLike {
+export interface SimulationDiagnosticEventLike {
   event?: {
     type?: { name?: string };
     contractId?: Buffer | Uint8Array;
@@ -41,19 +41,127 @@ interface SimulationDiagnosticEventLike {
 }
 
 /**
+ * Narrow allowlist of Soroban contract event topic[0] symbols that are permitted
+ * to be filtered when emitted by `fromAddress` or a trusted auth/policy contract
+ * during Smart Account `__check_auth`.
+ *
+ * Security invariant: unexpected admin/rule mutation events (such as
+ * `signer_registered`, `context_rule_added`, `signer_added`, `policy_added`)
+ * are NEVER in this set and will never be silently suppressed.
+ */
+export const ALLOWED_AUTH_EVENT_TOPIC_SYMBOLS: ReadonlySet<string> = new Set([
+  "spending_limit",
+  "spending_updated",
+  "policy",
+  "enforce",
+  "auth",
+  "verify",
+]);
+
+/**
+ * Resolve the list of trusted auth/policy contract IDs for the given CAIP-2 network.
+ * Testnet OZ SpendingLimit + Ed25519 Verifier contracts are ONLY injected for
+ * `"stellar:testnet"` and never hardcoded for `"stellar:pubnet"`.
+ */
+export function resolveAllowedAuthContracts(
+  network: "stellar:testnet" | "stellar:pubnet",
+  additionalContracts?: string[],
+): string[] {
+  const networkDefaults =
+    network === "stellar:testnet"
+      ? [
+          STELLAR_TESTNET.SPENDING_LIMIT_POLICY_CONTRACT_ID,
+          STELLAR_TESTNET.ED25519_VERIFIER_CONTRACT_ID,
+        ]
+      : [];
+  return Array.from(new Set([...networkDefaults, ...(additionalContracts ?? [])]));
+}
+
+/**
+ * Determine whether a Soroban diagnostic event is an expected, allowlisted
+ * Smart Account auth/policy event that may be filtered prior to strict single-transfer
+ * validation in `ExactStellarFacilitatorScheme.validateSimulationEvents`.
+ */
+export function isAllowedAuthDiagnosticEvent(
+  diag: SimulationDiagnosticEventLike,
+  allowedAuthContracts: ReadonlySet<string>,
+): boolean {
+  const ev = diag?.event;
+  if (ev?.type?.name !== "contract") return false;
+
+  const topics = ev?.body?.v0?.topics ?? [];
+  const topic0 = topics[0];
+  if (topic0?.type !== "scvSymbol") return false;
+
+  const topicSymbol = topic0.sym?.toString() ?? "";
+  if (topicSymbol === "transfer") return false;
+  if (!ALLOWED_AUTH_EVENT_TOPIC_SYMBOLS.has(topicSymbol)) return false;
+
+  const cidHash = ev?.contractId;
+  if (!cidHash) return false;
+
+  const cidBytes = Buffer.isBuffer(cidHash)
+    ? cidHash
+    : cidHash instanceof Uint8Array
+      ? Buffer.from(cidHash)
+      : null;
+  if (!cidBytes || cidBytes.length !== 32) return false;
+
+  const cid = Address.contract(cidBytes).toString();
+
+  return allowedAuthContracts.has(cid);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validateFacilitatorRequestBody(
+  body: unknown,
+):
+  | {
+      valid: true;
+      paymentPayload: Record<string, unknown>;
+      paymentRequirements: Record<string, unknown>;
+    }
+  | { valid: false; reason: string } {
+  if (!isPlainObject(body)) {
+    return { valid: false, reason: "Request body must be a JSON object" };
+  }
+  const { paymentPayload, paymentRequirements } = body;
+  if (
+    !isPlainObject(paymentPayload) ||
+    Object.keys(paymentPayload).length === 0
+  ) {
+    return { valid: false, reason: "Missing or malformed paymentPayload" };
+  }
+  if (
+    !isPlainObject(paymentRequirements) ||
+    Object.keys(paymentRequirements).length === 0
+  ) {
+    return {
+      valid: false,
+      reason: "Missing or malformed paymentRequirements",
+    };
+  }
+  return { valid: true, paymentPayload, paymentRequirements };
+}
+
+/**
  * Create an Express Router implementing the x402 v2 Facilitator HTTP API
  * (`/supported`, `/verify`, `/settle`) using `@x402/stellar`'s
  * `ExactStellarFacilitatorScheme`, patched to safely support OpenZeppelin
  * Soroban Smart Account `__check_auth` policy/verifier events.
  *
- * Security invariant:
- * Non-`transfer` contract events are ignored ONLY when emitted by:
- *   1. `fromAddress` (the Smart Account itself)
- *   2. `SPENDING_LIMIT_POLICY_CONTRACT_ID`
- *   3. `ED25519_VERIFIER_CONTRACT_ID` (plus any explicitly configured `allowedAuthContracts`)
- * All `transfer` events and all events from any other contract remain intact and are
- * strictly verified by `ExactStellarFacilitatorScheme.validateSimulationEvents`, which
- * requires exactly one matching `transfer` event on `expectedAsset`.
+ * Security invariants:
+ * - Non-`transfer` contract events are ignored ONLY when BOTH:
+ *   1. Emitted by `fromAddress` or a network-scoped allowed auth/policy contract
+ *      (Testnet defaults are only injected when `network === "stellar:testnet"`).
+ *   2. `topic[0]` is a symbol in `ALLOWED_AUTH_EVENT_TOPIC_SYMBOLS`
+ *      (`spending_limit`, `spending_updated`, `policy`, `enforce`, `auth`, `verify`).
+ * - All `transfer` events, unexpected signer/rule mutation events (e.g.
+ *   `signer_registered`, `context_rule_added`), and events from any other contract
+ *   remain intact and are strictly verified by `ExactStellarFacilitatorScheme`.
  */
 export function createSmartAccountFacilitatorRouter(
   options: SmartAccountFacilitatorOptions,
@@ -63,10 +171,10 @@ export function createSmartAccountFacilitatorRouter(
   const maxTransactionFeeStroops =
     options.maxTransactionFeeStroops ?? 10_000_000;
   const areFeesSponsored = options.areFeesSponsored ?? true;
-  const extraAllowed = options.allowedAuthContracts ?? [
-    STELLAR_TESTNET.SPENDING_LIMIT_POLICY_CONTRACT_ID,
-    STELLAR_TESTNET.ED25519_VERIFIER_CONTRACT_ID,
-  ];
+  const configuredAuthContracts = resolveAllowedAuthContracts(
+    network,
+    options.allowedAuthContracts,
+  );
 
   const x402Signer = createX402Ed25519Signer(
     options.facilitatorSecret,
@@ -78,9 +186,9 @@ export function createSmartAccountFacilitatorRouter(
     maxTransactionFeeStroops,
   });
 
-  // Patch validateSimulationEvents to allow Smart Account / SpendingLimit / Verifier
-  // non-transfer contract events emitted during __check_auth while preserving strict
-  // single-transfer validation on expectedAsset.
+  // Patch validateSimulationEvents to allow narrow Smart Account / SpendingLimit / Verifier
+  // auth/policy events emitted during __check_auth while preserving strict single-transfer
+  // validation on expectedAsset and never suppressing unexpected signer/rule mutations.
   const schemeAny = scheme as unknown as {
     validateSimulationEvents: (
       events: SimulationDiagnosticEventLike[],
@@ -100,34 +208,16 @@ export function createSmartAccountFacilitatorRouter(
   ) => {
     const allowedAuthContracts = new Set<string>([
       fromAddress,
-      STELLAR_TESTNET.SPENDING_LIMIT_POLICY_CONTRACT_ID,
-      STELLAR_TESTNET.ED25519_VERIFIER_CONTRACT_ID,
-      ...extraAllowed,
+      ...configuredAuthContracts,
     ]);
 
     const filtered = events.filter((diag) => {
       try {
-        const ev = diag?.event;
-        if (ev?.type?.name !== "contract") return true;
-        const topics = ev?.body?.v0?.topics ?? [];
-        const topic0 = topics[0];
-        const isTransfer =
-          topics.length >= 3 &&
-          topic0?.type === "scvSymbol" &&
-          topic0?.sym?.toString() === "transfer";
-        if (isTransfer) return true;
-
-        const cidHash = ev?.contractId;
-        if (!cidHash) return true;
-        const cid = Address.fromScAddress(
-          xdr.ScAddress.scAddressTypeContract(cidHash as unknown as xdr.ContractId),
-        ).toString();
-
-        if (allowedAuthContracts.has(cid)) {
+        if (isAllowedAuthDiagnosticEvent(diag, allowedAuthContracts)) {
           if (options.verbose) {
+            const topic0 = diag?.event?.body?.v0?.topics?.[0];
             console.log(
               "[Facilitator] Allowing Smart Account auth/policy event:",
-              cid,
               topic0?.sym?.toString?.() ?? topic0?.type,
             );
           }
@@ -150,6 +240,20 @@ export function createSmartAccountFacilitatorRouter(
 
   const router = express.Router();
   router.use(express.json());
+  router.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (err instanceof SyntaxError && "body" in err) {
+        res.status(400).json({ error: "Malformed JSON request body" });
+        return;
+      }
+      next(err);
+    },
+  );
 
   router.get("/supported", (_req, res) => {
     res.json({
@@ -169,24 +273,46 @@ export function createSmartAccountFacilitatorRouter(
   });
 
   router.post("/verify", async (req, res) => {
+    const validation = validateFacilitatorRequestBody(req.body);
+    if (!validation.valid) {
+      res.status(400).json({ isValid: false, invalidReason: validation.reason });
+      return;
+    }
     try {
-      const { paymentPayload, paymentRequirements } = req.body ?? {};
-      const result = await scheme.verify(paymentPayload, paymentRequirements);
+      const result = await scheme.verify(
+        validation.paymentPayload as Parameters<typeof scheme.verify>[0],
+        validation.paymentRequirements as Parameters<typeof scheme.verify>[1],
+      );
       res.json(result);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ isValid: false, invalidReason: message });
+      if (options.verbose) {
+        console.error("[Facilitator] /verify error:", err);
+      }
+      res
+        .status(500)
+        .json({ isValid: false, invalidReason: "Internal verification error" });
     }
   });
 
   router.post("/settle", async (req, res) => {
+    const validation = validateFacilitatorRequestBody(req.body);
+    if (!validation.valid) {
+      res.status(400).json({ success: false, errorReason: validation.reason });
+      return;
+    }
     try {
-      const { paymentPayload, paymentRequirements } = req.body ?? {};
-      const result = await scheme.settle(paymentPayload, paymentRequirements);
+      const result = await scheme.settle(
+        validation.paymentPayload as Parameters<typeof scheme.settle>[0],
+        validation.paymentRequirements as Parameters<typeof scheme.settle>[1],
+      );
       res.json(result);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ success: false, errorReason: message });
+      if (options.verbose) {
+        console.error("[Facilitator] /settle error:", err);
+      }
+      res
+        .status(500)
+        .json({ success: false, errorReason: "Internal settlement error" });
     }
   });
 

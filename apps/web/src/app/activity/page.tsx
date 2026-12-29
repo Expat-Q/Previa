@@ -38,6 +38,10 @@ export default function ActivityPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [activeAccountLabel, setActiveAccountLabel] = useState<string>("DEMO MODE");
   const [hasPersonal, setHasPersonal] = useState(false);
+  const [activeUserSmartAccountId, setActiveUserSmartAccountId] = useState<
+    string | null
+  >(null);
+  const [walletReady, setWalletReady] = useState(false);
 
   useEffect(() => {
     const sync = () => {
@@ -46,13 +50,17 @@ export default function ActivityPage() {
         (s.authType === "passkey" && Boolean(s.userSmartAccountId)) ||
         Boolean(s.ownerPublicKey && s.userSmartAccountId);
       setHasPersonal(personal);
-      if (s.authType === "passkey" && s.userSmartAccountId) {
+      setActiveUserSmartAccountId(
+        personal && !s.demoMode ? s.userSmartAccountId : null,
+      );
+      if (s.authType === "passkey" && s.userSmartAccountId && !s.demoMode) {
         setActiveAccountLabel(`PASSKEY · ${truncateAddress(s.userSmartAccountId, 5, 4)}`);
-      } else if (s.ownerPublicKey && s.userSmartAccountId) {
+      } else if (s.ownerPublicKey && s.userSmartAccountId && !s.demoMode) {
         setActiveAccountLabel(`PERSONAL · ${truncateAddress(s.userSmartAccountId, 5, 4)}`);
       } else {
         setActiveAccountLabel("DEMO MODE · SHARED ACCOUNT");
       }
+      setWalletReady(true);
     };
     sync();
     window.addEventListener(WALLET_CHANGED_EVENT, sync);
@@ -67,20 +75,25 @@ export default function ActivityPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getActivity(100);
+      const res = await api.getActivity(
+        100,
+        activeUserSmartAccountId ?? undefined,
+      );
       setData(res);
     } catch (err) {
+      setData(null);
       setError(
         err instanceof Error ? err.message : "Failed to load activity log.",
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeUserSmartAccountId]);
 
   useEffect(() => {
+    if (!walletReady) return;
     loadActivity();
-  }, [loadActivity]);
+  }, [loadActivity, walletReady]);
 
   const filteredIntents = useMemo(() => {
     if (!data) return [];
@@ -184,13 +197,29 @@ export default function ActivityPage() {
       </div>
 
       {error && (
-        <div className="mt-6 border border-[var(--reject)]/40 bg-[var(--reject)]/10 p-4 font-mono text-xs text-[var(--reject)]">
-          {error}
+        <div className="mt-6 flex flex-col items-start justify-between gap-3 border border-[var(--reject)]/40 bg-[var(--reject)]/10 p-4 font-mono text-xs text-[var(--reject)] sm:flex-row sm:items-center">
+          <div>
+            <div className="font-semibold uppercase tracking-[0.08em]">
+              API Unavailable
+            </div>
+            <div className="mt-1 opacity-90">{error}</div>
+          </div>
+          <button
+            type="button"
+            onClick={loadActivity}
+            disabled={loading}
+            className="btn-hairline shrink-0 border-[var(--reject)]/45 bg-[var(--memo)] px-3 py-1.5 text-[10px] text-[var(--ink)]"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
+            />
+            RETRY
+          </button>
         </div>
       )}
 
       {/* Transactions Table (Desktop) & Stacked Cards (Mobile) */}
-      {tab === "intents" && (
+      {!error && tab === "intents" && (
         <>
           {/* Mobile Stacked Cards */}
           <div className="mt-6 space-y-3 md:hidden">
@@ -492,7 +521,7 @@ export default function ActivityPage() {
       )}
 
       {/* Allowlist / Blocklist Registry */}
-      {tab === "registry" && (
+      {!error && tab === "registry" && (
         <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
           {registry.length === 0 ? (
             <div className="col-span-full border border-[var(--rule)] bg-[var(--memo)] p-8 text-center font-mono text-xs text-[var(--ink-faint)]">

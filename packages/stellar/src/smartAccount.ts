@@ -13,7 +13,7 @@ import {
   rpc as StellarRpc,
   contract as StellarContract,
 } from "@stellar/stellar-sdk";
-import { Client as SmartAccountClient } from "smart-account-kit-bindings";
+import { Client as SmartAccountClient, type ContextRule } from "smart-account-kit-bindings";
 import {
   Ed25519Signer,
   SpendingLimitPolicyClient,
@@ -1430,6 +1430,7 @@ export async function prepareAttachUserAgentRule(params: {
   spendingLimitStroops: bigint | string;
   periodLedgers?: number;
   assetContractId?: string;
+  adminContextRuleId?: number;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<{ unsignedXdr: string }> {
@@ -1440,6 +1441,12 @@ export async function prepareAttachUserAgentRule(params: {
   const assetContractId =
     params.assetContractId ?? STELLAR_TESTNET.USDC_SAC_CONTRACT_ID;
   const spendingLimitStroops = BigInt(params.spendingLimitStroops);
+  const adminRuleId = await resolveAdminContextRuleId(
+    rpcUrl,
+    params.smartAccountId,
+    networkPassphrase,
+    params.adminContextRuleId,
+  );
 
   const saClient = new SmartAccountClient({
     contractId: params.smartAccountId,
@@ -1470,7 +1477,7 @@ export async function prepareAttachUserAgentRule(params: {
     addRuleTx,
     params.smartAccountId,
     rpcUrl,
-    [0],
+    [adminRuleId],
   );
 
   return {
@@ -1545,7 +1552,7 @@ export async function deliverAssetToSmartAccount(params: {
     params.networkPassphrase ?? STELLAR_TESTNET.NETWORK_PASSPHRASE;
   const tx = TransactionBuilder.fromXDR(unsignedXdr, networkPassphrase);
   tx.sign(sender);
-  return submitSignedSorobanXdr(tx.toXDR(), params.rpcUrl);
+  return submitSignedSorobanXdr(tx.toXDR(), params.rpcUrl, networkPassphrase);
 }
 
 /**
@@ -1557,6 +1564,7 @@ export async function prepareUpdateUserSpendingLimit(params: {
   smartAccountId: string;
   newLimitStroops: bigint | string;
   contextRuleId?: number;
+  adminContextRuleId?: number;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<{ unsignedXdr: string }> {
@@ -1565,6 +1573,12 @@ export async function prepareUpdateUserSpendingLimit(params: {
     params.networkPassphrase ?? STELLAR_TESTNET.NETWORK_PASSPHRASE;
   const contextRuleId = params.contextRuleId ?? 1;
   const newLimitStroops = BigInt(params.newLimitStroops);
+  const adminRuleId = await resolveAdminContextRuleId(
+    rpcUrl,
+    params.smartAccountId,
+    networkPassphrase,
+    params.adminContextRuleId,
+  );
 
   const saClient = new SmartAccountClient({
     contractId: params.smartAccountId,
@@ -1605,7 +1619,7 @@ export async function prepareUpdateUserSpendingLimit(params: {
     updateTx,
     params.smartAccountId,
     rpcUrl,
-    [0],
+    [adminRuleId],
   );
 
   return {
@@ -1620,12 +1634,10 @@ export async function prepareUpdateUserSpendingLimit(params: {
 export async function submitSignedSorobanXdr(
   signedXdr: string,
   rpcUrl: string = STELLAR_TESTNET.RPC_URL,
+  networkPassphrase: string = STELLAR_TESTNET.NETWORK_PASSPHRASE,
 ): Promise<{ transactionHash: string; ledgerSequence: number }> {
   const rpcServer = new StellarRpc.Server(rpcUrl);
-  const tx = TransactionBuilder.fromXDR(
-    signedXdr,
-    STELLAR_TESTNET.NETWORK_PASSPHRASE,
-  );
+  const tx = TransactionBuilder.fromXDR(signedXdr, networkPassphrase);
   const sent = await rpcServer.sendTransaction(tx);
   if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
     throw new Error(
@@ -1659,6 +1671,7 @@ export async function prepareWithdrawFromSmartAccount(params: {
   smartAccountId: string;
   amountStroops: bigint | string;
   assetContractId?: string;
+  adminContextRuleId?: number;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<{ unsignedXdr: string }> {
@@ -1668,6 +1681,12 @@ export async function prepareWithdrawFromSmartAccount(params: {
   const assetContractId =
     params.assetContractId ?? STELLAR_TESTNET.USDC_SAC_CONTRACT_ID;
   const amountStroops = BigInt(params.amountStroops);
+  const adminRuleId = await resolveAdminContextRuleId(
+    rpcUrl,
+    params.smartAccountId,
+    networkPassphrase,
+    params.adminContextRuleId,
+  );
 
   const saClient = new SmartAccountClient({
     contractId: params.smartAccountId,
@@ -1690,7 +1709,7 @@ export async function prepareWithdrawFromSmartAccount(params: {
     withdrawTx,
     params.smartAccountId,
     rpcUrl,
-    [0],
+    [adminRuleId],
   );
 
   return {
@@ -1706,6 +1725,7 @@ export async function prepareRevokeAgentRule(params: {
   ownerPublicKey: string;
   smartAccountId: string;
   contextRuleId?: number;
+  adminContextRuleId?: number;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<{ unsignedXdr: string }> {
@@ -1713,6 +1733,12 @@ export async function prepareRevokeAgentRule(params: {
   const networkPassphrase =
     params.networkPassphrase ?? STELLAR_TESTNET.NETWORK_PASSPHRASE;
   const contextRuleId = params.contextRuleId ?? 1;
+  const adminRuleId = await resolveAdminContextRuleId(
+    rpcUrl,
+    params.smartAccountId,
+    networkPassphrase,
+    params.adminContextRuleId,
+  );
 
   const saClient = new SmartAccountClient({
     contractId: params.smartAccountId,
@@ -1729,7 +1755,7 @@ export async function prepareRevokeAgentRule(params: {
     revokeTx,
     params.smartAccountId,
     rpcUrl,
-    [0],
+    [adminRuleId],
   );
 
   return {
@@ -1739,18 +1765,25 @@ export async function prepareRevokeAgentRule(params: {
 
 /**
  * Build an unsigned Soroban transaction to add a backup guardian G-address
- * as a Delegated signer on Default Context Rule #0.
+ * as a Delegated signer on the active Default (Admin) Context Rule.
  */
 export async function prepareAddBackupGuardian(params: {
   ownerPublicKey: string;
   smartAccountId: string;
   guardianPublicKey: string;
+  adminContextRuleId?: number;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<{ unsignedXdr: string }> {
   const rpcUrl = params.rpcUrl ?? STELLAR_TESTNET.RPC_URL;
   const networkPassphrase =
     params.networkPassphrase ?? STELLAR_TESTNET.NETWORK_PASSPHRASE;
+  const adminRuleId = await resolveAdminContextRuleId(
+    rpcUrl,
+    params.smartAccountId,
+    networkPassphrase,
+    params.adminContextRuleId,
+  );
 
   const saClient = new SmartAccountClient({
     contractId: params.smartAccountId,
@@ -1760,7 +1793,7 @@ export async function prepareAddBackupGuardian(params: {
   });
 
   const addGuardianTx = await saClient.add_signer({
-    context_rule_id: 0,
+    context_rule_id: adminRuleId,
     signer: createDelegatedSigner(params.guardianPublicKey),
   });
 
@@ -1768,7 +1801,7 @@ export async function prepareAddBackupGuardian(params: {
     addGuardianTx,
     params.smartAccountId,
     rpcUrl,
-    [0],
+    [adminRuleId],
   );
 
   return {
@@ -1776,9 +1809,180 @@ export async function prepareAddBackupGuardian(params: {
   };
 }
 
+const ADMIN_RULE_CANDIDATE_IDS = [0, 2, 1] as const;
+
+/**
+ * Probe candidate context rule IDs (`[0, 2, 1]`) on a Smart Account to find the
+ * active Default (Admin) context rule ID.
+ *
+ * Freighter / standard Smart Accounts use Rule #0 (`Default`), whereas Passkey
+ * Smart Accounts remove ephemeral Rule #0 and promote Rule #2 (`passkey-admin`, `Default`).
+ * Returns `null` if no active Default rule is found.
+ */
+export async function findActiveAdminContextRuleId(
+  rpcUrl: string,
+  smartAccountId: string,
+  networkPassphrase: string = STELLAR_TESTNET.NETWORK_PASSPHRASE,
+): Promise<number | null> {
+  const saClient = new SmartAccountClient({
+    contractId: smartAccountId,
+    networkPassphrase,
+    rpcUrl,
+  });
+
+  for (const ruleId of ADMIN_RULE_CANDIDATE_IDS) {
+    try {
+      const tx = await saClient.get_context_rule({ context_rule_id: ruleId });
+      const rule = tx.result;
+      if (
+        rule &&
+        rule.context_type?.tag === "Default" &&
+        rule.signers.length > 0
+      ) {
+        return ruleId;
+      }
+    } catch {
+      // Rule does not exist (e.g. removed Rule #0 on Passkey accounts) — probe next candidate
+    }
+  }
+
+  return null;
+}
+
+async function resolveAdminContextRuleId(
+  rpcUrl: string,
+  smartAccountId: string,
+  networkPassphrase: string,
+  explicitAdminContextRuleId?: number,
+): Promise<number> {
+  if (explicitAdminContextRuleId !== undefined) {
+    return explicitAdminContextRuleId;
+  }
+  const discovered = await findActiveAdminContextRuleId(
+    rpcUrl,
+    smartAccountId,
+    networkPassphrase,
+  );
+  return discovered ?? 0;
+}
+
+/**
+ * Deterministically derive a 32-byte deployment salt from a Passkey seed
+ * (typically `credentialIdBase64Url`) using `sha256("previa-passkey-v1:" + seed)`.
+ */
+export function derivePasskeyDeploySalt(seed: string): Buffer {
+  const trimmed = seed.trim();
+  if (!trimmed) {
+    throw new Error("deterministicSeed must be a non-empty string");
+  }
+  return crypto
+    .createHash("sha256")
+    .update(`previa-passkey-v1:${trimmed}`, "utf8")
+    .digest();
+}
+
+export interface VerifyPasskeySignerResult {
+  verified: boolean;
+  adminContextRuleId: number | null;
+  verifierContractId?: string;
+  reason?: string;
+}
+
+/**
+ * Pure helper to inspect a `ContextRule` and verify whether `expectedPublicKeyHex`
+ * (65-byte uncompressed secp256r1 public key `0x04...`) is registered as an External
+ * WebAuthn signer on a `Default` (Admin) context rule.
+ */
+export function matchPasskeyPublicKeyInRule(
+  rule: Pick<ContextRule, "context_type" | "signers">,
+  expectedPublicKeyHex: string,
+): { matched: boolean; verifierContractId?: string } {
+  if (rule.context_type?.tag !== "Default") {
+    return { matched: false };
+  }
+  const cleanHex = expectedPublicKeyHex.trim().replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{130}$/.test(cleanHex)) {
+    return { matched: false };
+  }
+  const expectedBuf = Buffer.from(cleanHex, "hex");
+  if (expectedBuf.length !== 65 || expectedBuf[0] !== 0x04) {
+    return { matched: false };
+  }
+
+  for (const signer of rule.signers) {
+    if (signer.tag !== "External") continue;
+    const [verifierContractId, rawKeyData] = signer.values;
+    const keyBuf = Buffer.from(rawKeyData);
+    if (
+      keyBuf.length >= 65 &&
+      crypto.timingSafeEqual(keyBuf.subarray(0, 65), expectedBuf)
+    ) {
+      return { matched: true, verifierContractId };
+    }
+  }
+
+  return { matched: false };
+}
+
+/**
+ * Inspect a Smart Account's on-chain context rules to verify that a given
+ * secp256r1 Passkey public key (`expectedPublicKeyHex`, 65-byte uncompressed `0x04...`)
+ * is genuinely registered as an Admin (`Default` rule) signer on `smartAccountId`.
+ *
+ * Used to authenticate Passkey account recovery without trusting unverified client claims.
+ */
+export async function verifyPasskeySignerOnChain(
+  rpcUrl: string,
+  smartAccountId: string,
+  expectedPublicKeyHex: string,
+  networkPassphrase: string = STELLAR_TESTNET.NETWORK_PASSPHRASE,
+): Promise<VerifyPasskeySignerResult> {
+  const cleanHex = expectedPublicKeyHex.trim().replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{130}$/.test(cleanHex) || !cleanHex.startsWith("04")) {
+    return {
+      verified: false,
+      adminContextRuleId: null,
+      reason:
+        "expectedPublicKeyHex must be a 65-byte uncompressed secp256r1 public key (0x04...)",
+    };
+  }
+
+  const saClient = new SmartAccountClient({
+    contractId: smartAccountId,
+    networkPassphrase,
+    rpcUrl,
+  });
+
+  for (const ruleId of ADMIN_RULE_CANDIDATE_IDS) {
+    try {
+      const tx = await saClient.get_context_rule({ context_rule_id: ruleId });
+      const rule = tx.result;
+      if (!rule) continue;
+      const match = matchPasskeyPublicKeyInRule(rule, cleanHex);
+      if (match.matched) {
+        return {
+          verified: true,
+          adminContextRuleId: ruleId,
+          verifierContractId: match.verifierContractId,
+        };
+      }
+    } catch {
+      // Rule does not exist on-chain — probe next candidate
+    }
+  }
+
+  return {
+    verified: false,
+    adminContextRuleId: null,
+    reason:
+      "Passkey public key is not registered as an admin signer on this Smart Account",
+  };
+}
+
 export interface SmartAccountSecurityStatus {
   smartAccountId: string;
   contextRuleId: number;
+  adminContextRuleId: number;
   adminSignersCount: number;
   agentRuleActive: boolean;
   liveUntilLedgerSeq: number | null;
@@ -1788,13 +1992,14 @@ export interface SmartAccountSecurityStatus {
 
 /**
  * Query on-chain security status for a Smart Account:
- * - Rule #0 admin/guardian signers count
+ * - Active Default (Admin) rule signers count (discovers Rule #0 for Freighter or Rule #2 for Passkey accounts)
  * - Whether Context Rule #1 (agent rule) is active or revoked (never throws if revoked)
  * - Contract instance TTL (`liveUntilLedgerSeq`, `latestLedger`, `remainingTtlLedgers`)
  */
 export async function getSmartAccountSecurityStatus(params: {
   smartAccountId: string;
   contextRuleId?: number;
+  adminContextRuleId?: number;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<SmartAccountSecurityStatus> {
@@ -1802,6 +2007,12 @@ export async function getSmartAccountSecurityStatus(params: {
   const networkPassphrase =
     params.networkPassphrase ?? STELLAR_TESTNET.NETWORK_PASSPHRASE;
   const contextRuleId = params.contextRuleId ?? 1;
+  const adminContextRuleId = await resolveAdminContextRuleId(
+    rpcUrl,
+    params.smartAccountId,
+    networkPassphrase,
+    params.adminContextRuleId,
+  );
 
   const rpcServer = new StellarRpc.Server(rpcUrl);
   const saClient = new SmartAccountClient({
@@ -1812,8 +2023,10 @@ export async function getSmartAccountSecurityStatus(params: {
 
   let adminSignersCount = 0;
   try {
-    const rule0 = await saClient.get_context_rule({ context_rule_id: 0 });
-    adminSignersCount = rule0.result.signers.length;
+    const adminRule = await saClient.get_context_rule({
+      context_rule_id: adminContextRuleId,
+    });
+    adminSignersCount = adminRule.result.signers.length;
   } catch {
     adminSignersCount = 0;
   }
@@ -1856,6 +2069,7 @@ export async function getSmartAccountSecurityStatus(params: {
   return {
     smartAccountId: params.smartAccountId,
     contextRuleId,
+    adminContextRuleId,
     adminSignersCount,
     agentRuleActive,
     liveUntilLedgerSeq,
@@ -1894,6 +2108,8 @@ export async function deployPasskeySmartAccount(params: {
   periodLedgers?: number;
   assetContractId?: string;
   sponsorSecret: string;
+  /** Optional deterministic seed (e.g. `credentialIdBase64Url`) to derive `salt = sha256("previa-passkey-v1:" + seed)`. */
+  deterministicSeed?: string;
   rpcUrl?: string;
   networkPassphrase?: string;
 }): Promise<DeployedPasskeySmartAccount> {
@@ -1934,7 +2150,10 @@ export async function deployPasskeySmartAccount(params: {
   );
 
   const rpcServer = new StellarRpc.Server(rpcUrl);
-  const salt = crypto.randomBytes(32);
+  const salt =
+    params.deterministicSeed !== undefined
+      ? derivePasskeyDeploySalt(params.deterministicSeed)
+      : crypto.randomBytes(32);
 
   // 1. Deploy Smart Account with ephemeral 1-of-1 setup signer on Rule #0
   const deployTx = await SmartAccountClient.deploy(

@@ -8,7 +8,7 @@ Status: Stellar Testnet live (Mainnet read-only Horizon/Soroban intel and SDEX r
 ## Key URLs (Web UI)
 
 - Landing: /
-- Zero-wallet Demo Sandbox (100.00 USDC daily cap): /demo
+- Zero-wallet Demo Sandbox (105.00 USDC balance / 100.00 USDC 24h cap): /demo
 - Judge Adversarial Verification Page: /judge
 - Sample Printable Receipt: /receipt/sample
 - Policy & Soroban SpendingLimit Guard: /policy
@@ -17,13 +17,22 @@ Status: Stellar Testnet live (Mainnet read-only Horizon/Soroban intel and SDEX r
 
 ## Verified Stellar Testnet Contracts
 
-- Demo Smart Account (OZ v0.8.0, 100.00 USDC cap & balance): CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY
+- Demo Smart Account (OZ v0.8.0, 105.00 USDC balance / 100.00 USDC 24h cap): CATY2JNOVHI6BTRREFWXVPXZPXA6WRB2XGMHLBX7YNCVOA2EC372QNYY
 - OZ SpendingLimit Policy: CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5
 - Custom Rust SwapGuardPolicy: CBJZALG7S36FPI7RISUHVFUD46QYVONEJRFDTPQXBKUX5EPCAP3M7T5L
 - Canonical Ed25519Verifier: CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4
 - Testnet Clawback Issuer (AUTH_CLAWBACK_ENABLED): GDYD5D2GMI2JAEVIWLI3QTQ2US76QIXWYMQ5MMR3ZGLFXZO32ARULUYD
 
-## Public API Endpoints (default http://localhost:4000)
+## Public API Endpoints (production: https://previa-78tw.onrender.com; local dev: http://localhost:4000)
+
+- POST /api/auth/challenge
+  Issues a single-use cryptographic challenge nonce for Freighter (Ed25519) or Passkey (WebAuthn P-256) wallet authentication.
+- POST /api/auth/freighter/verify
+  Verifies a signed Freighter Ed25519 challenge and establishes an authenticated wallet session.
+- POST /api/auth/passkey/verify
+  Verifies a WebAuthn P-256 passkey assertion against the issued challenge.
+- POST /api/stellar/passkey/recover
+  Recovers or registers a stored passkey public key for an existing Soroban Smart Account.
 
 - GET  /api/health
   Returns network mode, configured Smart Account ID, asset symbol, and agent public key.
@@ -31,7 +40,7 @@ Status: Stellar Testnet live (Mainnet read-only Horizon/Soroban intel and SDEX r
   Reads live Soroban SpendingLimit balance, ceiling, spent today, and remaining active cap.
 - GET  /api/stellar/balances?smartAccountId=<C...>
   Reads live token balances for the Smart Account.
-- GET  /api/stellar/intel?target=<G...|C...|CODE:ISSUER>
+- GET  /api/stellar/intel?address=<G...|C...>
   Returns live Horizon flags, SEP-1 stellar.toml status, StellarExpert tags, and SDEX liquidity.
 - POST /api/transactions/quote
   Previews a Horizon SDEX strict-send swap quote with exact bigint minDestAmountStroops.
@@ -51,5 +60,5 @@ Status: Stellar Testnet live (Mainnet read-only Horizon/Soroban intel and SDEX r
 - Zero LLM in the authorization path. Deterministic code and Soroban __check_auth decide.
 - No short-circuit evaluation: all risk and policy rules run so every violation is reported.
 - Hard BLOCK rules cannot be overridden by human approval.
-- Default policy caps (Demo Sandbox): 100.00 USDC daily cap, 2.50 USDC per-tx max, 1.00 USDC auto-approval threshold, 2% max slippage.
+- Default policy caps (Demo Sandbox): 105.00 USDC balance, 100.00 USDC 24h daily cap, 2.50 USDC per-tx max, 1.00 USDC auto-approval threshold, 2% max slippage.
 - Classic SDEX swaps currently settle via pathPaymentStrictSend on the facilitator after an OZ SpendingLimit-gated transfer; they do not yet invoke SwapGuardPolicy on-chain.

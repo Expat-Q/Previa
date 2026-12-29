@@ -7,6 +7,13 @@ export interface PasskeyAuthResult {
   credentialIdBase64Url: string;
 }
 
+export interface PasskeyAssertionResult {
+  credentialIdBase64Url: string;
+  clientDataJSONBase64Url: string;
+  authenticatorDataBase64Url: string;
+  signatureBase64Url: string;
+}
+
 function bufferToBase64Url(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = "";
@@ -17,6 +24,22 @@ function bufferToBase64Url(buffer: ArrayBuffer): string {
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/g, "");
+}
+
+function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
+  const normalized = base64Url
+    .trim()
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + "=".repeat(padLen);
+  const binary = atob(padded);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -161,5 +184,56 @@ export async function authenticateExistingPasskey(): Promise<PasskeyAuthResult> 
   const pkCred = credential as PublicKeyCredential;
   return {
     credentialIdBase64Url: bufferToBase64Url(pkCred.rawId),
+  };
+}
+
+/**
+ * Signs a server-issued base64url challenge using an existing WebAuthn passkey
+ * and returns the full assertion payload for server-side P-256 verification.
+ */
+export async function signPasskeyChallenge(
+  challengeBase64Url: string,
+  allowCredentialIdBase64Url?: string,
+): Promise<PasskeyAssertionResult> {
+  ensureWebAuthnSupported();
+
+  const challenge = base64UrlToUint8Array(challengeBase64Url);
+  const allowCredentials: PublicKeyCredentialDescriptor[] | undefined =
+    allowCredentialIdBase64Url?.trim()
+      ? [
+          {
+            type: "public-key",
+            id: base64UrlToUint8Array(allowCredentialIdBase64Url),
+          },
+        ]
+      : undefined;
+
+  let credential: Credential | null;
+  try {
+    credential = await navigator.credentials.get({
+      publicKey: {
+        challenge,
+        allowCredentials,
+        userVerification: "preferred",
+      },
+    });
+  } catch (err) {
+    throw new Error(
+      extractPasskeyError(err, "Failed to sign passkey challenge."),
+    );
+  }
+
+  if (!credential || credential.type !== "public-key") {
+    throw new Error("Passkey challenge did not return a valid credential.");
+  }
+
+  const pkCred = credential as PublicKeyCredential;
+  const response = pkCred.response as AuthenticatorAssertionResponse;
+
+  return {
+    credentialIdBase64Url: bufferToBase64Url(pkCred.rawId),
+    clientDataJSONBase64Url: bufferToBase64Url(response.clientDataJSON),
+    authenticatorDataBase64Url: bufferToBase64Url(response.authenticatorData),
+    signatureBase64Url: bufferToBase64Url(response.signature),
   };
 }

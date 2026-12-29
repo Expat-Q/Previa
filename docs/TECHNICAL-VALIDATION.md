@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Historical Archive (EvidenceBudget):** This document records an earlier EvidenceBudget / x402 PoC milestone and is preserved for historical context. For the current **Previa** architecture, deployed Testnet contracts, security remediations, and verification instructions, see the root [`README.md`](../README.md).
+
 # Technical Validation — Soroban Smart Account + x402 on Stellar Testnet
 
 *Executed live on Stellar Testnet: 2026-12-21*

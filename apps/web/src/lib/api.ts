@@ -179,11 +179,30 @@ export interface SmartAccountBalancesResponse {
   balances: SmartAccountBalanceItem[];
 }
 
+export type SettlementStage =
+  | "AUTHORIZED"
+  | "FUNDING_PENDING"
+  | "FUNDING_CONFIRMED"
+  | "SWAP_PENDING"
+  | "SWAP_CONFIRMED"
+  | "DELIVERY_PENDING"
+  | "DELIVERY_CONFIRMED"
+  | "REFUND_PENDING"
+  | "REFUND_CONFIRMED"
+  | "RECOVERY_REQUIRED"
+  | "FAILED_BEFORE_FUNDS_MOVED";
+
+export type ExecutionReceiptWithSaga = ExecutionReceipt & {
+  settlementStage?: SettlementStage | null;
+  refundTxHash?: string | null;
+  recoveryNotes?: string | null;
+};
+
 export interface SmartAccountSecurityResponse {
   smartAccountId: string;
-  adminSignerCount: number;
+  adminSignersCount: number;
   agentRuleActive: boolean;
-  liveUntilLedger: number;
+  liveUntilLedgerSeq: number;
   latestLedger: number;
   remainingTtlLedgers: number;
 }
@@ -198,7 +217,7 @@ export interface DeployPasskeySmartAccountResponse {
   smartAccountId: string;
   credentialId: string;
   deployTxHash: string;
-  ruleTxHash: string;
+  addRuleTxHash: string;
   sessionToken?: string | null;
 }
 
@@ -211,8 +230,64 @@ export interface PasskeyAccountRecord {
 }
 
 export interface PasskeyLookupResponse {
-  account: PasskeyAccountRecord | null;
+  found?: boolean;
+  smartAccountId?: string;
+  credentialId?: string;
+  requiresWebAuthnVerify?: boolean;
+  account?: PasskeyAccountRecord | null;
   sessionToken?: string | null;
+  canRecover?: boolean;
+}
+
+export type AuthChallengeKind = "freighter" | "passkey" | "passkey_recover";
+
+export interface AuthChallengeResponse {
+  nonce: string;
+  message: string;
+  expiresAtUnix: number;
+}
+
+export interface VerifyFreighterAuthRequest {
+  ownerPublicKey: string;
+  nonce: string;
+  signatureBase64: string;
+}
+
+export interface VerifyFreighterAuthResponse {
+  verified: boolean;
+  ownerPublicKey: string;
+  accounts: UserSmartAccountRecord[];
+  sessionToken: string | null;
+}
+
+export interface VerifyPasskeyAuthRequest {
+  credentialId: string;
+  nonce: string;
+  clientDataJSONBase64Url: string;
+  authenticatorDataBase64Url: string;
+  signatureBase64Url: string;
+}
+
+export interface VerifyPasskeyAuthResponse {
+  verified: boolean;
+  account: PasskeyAccountRecord;
+  sessionToken: string;
+}
+
+export interface RecoverPasskeyAccountRequest {
+  smartAccountId: string;
+  credentialId: string;
+  publicKeyHex: string;
+  nonce: string;
+  clientDataJSONBase64Url: string;
+  authenticatorDataBase64Url: string;
+  signatureBase64Url: string;
+}
+
+export interface RecoverPasskeyAccountResponse {
+  recovered: boolean;
+  account: PasskeyAccountRecord;
+  sessionToken: string;
 }
 
 export interface TransactionScanResponse {
@@ -221,7 +296,7 @@ export interface TransactionScanResponse {
   risk: RiskReport | null;
   verdict: PolicyVerdict | null;
   approval: ApprovalRequest | null;
-  receipt: ExecutionReceipt | null;
+  receipt: ExecutionReceiptWithSaga | null;
 }
 
 export interface ApprovalBundle {
@@ -230,7 +305,7 @@ export interface ApprovalBundle {
   quote: SwapQuote | null;
   riskReport: RiskReport | null;
   policyVerdict: PolicyVerdict | null;
-  execution: ExecutionReceipt | null;
+  execution: ExecutionReceiptWithSaga | null;
 }
 
 export interface ApprovalsListResponse {
@@ -250,7 +325,7 @@ export interface DecideApprovalResponse {
   idempotent?: boolean;
   approval: ApprovalRequest | null;
   intent: TransactionIntent | null;
-  receipt: ExecutionReceipt | null;
+  receipt: ExecutionReceiptWithSaga | null;
   reasonCode?: string;
   error?: string;
 }
@@ -276,7 +351,7 @@ export interface ActivityIntentBundle {
   riskReport: RiskReport | null;
   policyVerdict: PolicyVerdict | null;
   approval: ApprovalRequest | null;
-  execution: ExecutionReceipt | null;
+  execution: ExecutionReceiptWithSaga | null;
 }
 
 export interface ActivityResponse {
@@ -308,10 +383,28 @@ export interface LedgerResponse {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  canRecover?: boolean;
+  reasonCode?: string;
+  constructor(
+    message: string,
+    status: number,
+    meta?: { canRecover?: boolean; reasonCode?: string },
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.canRecover = meta?.canRecover;
+    this.reasonCode = meta?.reasonCode;
+  }
+}
+
+function getSessionAuthHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const token = window.localStorage.getItem("eb_account_session_token");
+    return token ? { "x-account-session": token } : {};
+  } catch {
+    return {};
   }
 }
 
@@ -336,19 +429,25 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
+    let canRecover: boolean | undefined;
+    let reasonCode: string | undefined;
     try {
       const data = (await response.json()) as {
         error?: string;
         message?: string;
         reason?: string;
+        canRecover?: boolean;
+        reasonCode?: string;
       };
       if (data.error) message = data.error;
       else if (data.reason) message = data.reason;
       else if (data.message) message = data.message;
+      if (typeof data.canRecover === "boolean") canRecover = data.canRecover;
+      if (typeof data.reasonCode === "string") reasonCode = data.reasonCode;
     } catch {
       // ignore non-JSON body
     }
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, { canRecover, reasonCode });
   }
 
   return (await response.json()) as T;
@@ -399,27 +498,24 @@ export const api = {
   scanTransaction: (
     payload: TransactionScanRequest,
   ): Promise<TransactionScanResponse> => {
-    let sessionToken: string | null = null;
-    if (typeof window !== "undefined") {
-      try {
-        sessionToken = window.localStorage.getItem("eb_account_session_token");
-      } catch {
-        sessionToken = null;
-      }
-    }
     return apiFetch<TransactionScanResponse>("/api/transactions/scan", {
       method: "POST",
-      headers: sessionToken
-        ? { "x-account-session": sessionToken }
-        : undefined,
+      headers: getSessionAuthHeaders(),
       body: JSON.stringify(payload),
     });
   },
 
-  getApprovals: (status?: string, limit = 50): Promise<ApprovalsListResponse> => {
+  getApprovals: (
+    status?: string,
+    limit = 50,
+    smartAccountId?: string,
+  ): Promise<ApprovalsListResponse> => {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (status) qs.set("status", status);
-    return apiFetch<ApprovalsListResponse>(`/api/approvals?${qs.toString()}`);
+    if (smartAccountId) qs.set("smartAccountId", smartAccountId);
+    return apiFetch<ApprovalsListResponse>(`/api/approvals?${qs.toString()}`, {
+      headers: smartAccountId ? getSessionAuthHeaders() : undefined,
+    });
   },
 
   decideApproval: (
@@ -430,6 +526,7 @@ export const api = {
       `/api/approvals/${encodeURIComponent(approvalId)}/decide`,
       {
         method: "POST",
+        headers: getSessionAuthHeaders(),
         body: JSON.stringify(payload),
       },
     ),
@@ -448,9 +545,10 @@ export const api = {
   ): Promise<PolicyResponse> =>
     apiFetch<PolicyResponse>("/api/policy", {
       method: "POST",
-      headers: operatorKey?.trim()
-        ? { "x-operator-key": operatorKey.trim() }
-        : undefined,
+      headers: {
+        ...getSessionAuthHeaders(),
+        ...(operatorKey?.trim() ? { "x-operator-key": operatorKey.trim() } : {}),
+      },
       body: JSON.stringify(
         smartAccountId ? { ...payload, smartAccountId } : payload,
       ),
@@ -463,8 +561,16 @@ export const api = {
     return apiFetch<SmartAccountBalancesResponse>(`/api/stellar/balances${qs}`);
   },
 
-  getActivity: (limit = 50): Promise<ActivityResponse> =>
-    apiFetch<ActivityResponse>(`/api/activity?limit=${limit}`),
+  getActivity: (
+    limit = 50,
+    smartAccountId?: string,
+  ): Promise<ActivityResponse> => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (smartAccountId) qs.set("smartAccountId", smartAccountId);
+    return apiFetch<ActivityResponse>(`/api/activity?${qs.toString()}`, {
+      headers: smartAccountId ? getSessionAuthHeaders() : undefined,
+    });
+  },
 
   getSpendingLimit: (smartAccountId?: string) => {
     const qs = smartAccountId
@@ -523,7 +629,11 @@ export const api = {
       "/api/stellar/user-account/prepare-update-limit",
       {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ownerPublicKey: payload.ownerPublicKey,
+          smartAccountId: payload.smartAccountId,
+          newLimitDecimal: payload.newDailyLimitDecimal,
+        }),
       },
     ),
 
@@ -594,6 +704,39 @@ export const api = {
     apiFetch<PasskeyLookupResponse>(
       `/api/stellar/passkey/lookup?credentialId=${encodeURIComponent(credentialId)}`,
     ),
+
+  requestAuthChallenge: (
+    kind: AuthChallengeKind,
+    subject: string,
+  ): Promise<AuthChallengeResponse> =>
+    apiFetch<AuthChallengeResponse>("/api/auth/challenge", {
+      method: "POST",
+      body: JSON.stringify({ kind, subject }),
+    }),
+
+  verifyFreighterAuth: (
+    payload: VerifyFreighterAuthRequest,
+  ): Promise<VerifyFreighterAuthResponse> =>
+    apiFetch<VerifyFreighterAuthResponse>("/api/auth/freighter/verify", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  verifyPasskeyAuth: (
+    payload: VerifyPasskeyAuthRequest,
+  ): Promise<VerifyPasskeyAuthResponse> =>
+    apiFetch<VerifyPasskeyAuthResponse>("/api/auth/passkey/verify", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  recoverPasskeyAccount: (
+    payload: RecoverPasskeyAccountRequest,
+  ): Promise<RecoverPasskeyAccountResponse> =>
+    apiFetch<RecoverPasskeyAccountResponse>("/api/stellar/passkey/recover", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   updateSpendingLimit: (dailyCapDecimal: string, operatorKey?: string) =>
     apiFetch<SpendingLimitStatusResponse>("/api/stellar/spending-limit", {

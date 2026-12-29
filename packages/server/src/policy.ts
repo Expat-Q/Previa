@@ -225,26 +225,54 @@ export interface ApprovalDigestParams {
   amountStroops: string;
   minBuyStroops?: string;
   approvalExpiryUnix: number;
+  sourceAssetIssuer?: string | null;
+  sourceAssetSacContractId?: string | null;
+  destinationAssetIssuer?: string | null;
+  destinationAssetSacContractId?: string | null;
+  maxSlippageBps?: number | null;
+  memo?: string | null;
+  policyVersion?: string | null;
+  nonce?: string | null;
 }
 
+export const APPROVAL_DIGEST_VERSION = "previa-approval-v2" as const;
+
 /**
- * Compute a deterministic SHA-256 approval digest binding the exact transaction
- * parameters, smart account, chain, quote, and expiry.
+ * Compute a deterministic SHA-256 approval digest using versioned canonical JSON
+ * (sorted keys, explicit field names, no delimiter-collision concatenation)
+ * binding the exact transaction parameters, asset issuers/SAC IDs, slippage,
+ * memo, policy version, nonce, smart account, chain, quote, and expiry.
  */
 export function computeApprovalDigest(params: ApprovalDigestParams): string {
-  const canonical = JSON.stringify({
-    chainId: params.chainId,
-    smartAccountId: params.smartAccountId,
-    intentId: params.intentId,
-    quoteId: params.quoteId ?? null,
+  const fields: Record<string, string | number | null> = {
     action: params.action,
-    sellAssetCode: params.sellAssetCode,
-    buyAssetCode: params.buyAssetCode ?? null,
-    recipientAddress: params.recipientAddress ?? null,
     amountStroops: params.amountStroops,
-    minBuyStroops: params.minBuyStroops ?? null,
     approvalExpiryUnix: params.approvalExpiryUnix,
-  });
+    buyAssetCode: params.buyAssetCode ?? null,
+    chainId: params.chainId,
+    destinationAssetIssuer: params.destinationAssetIssuer ?? null,
+    destinationAssetSacContractId: params.destinationAssetSacContractId ?? null,
+    intentId: params.intentId,
+    maxSlippageBps: params.maxSlippageBps ?? null,
+    memo: params.memo ?? null,
+    minBuyStroops: params.minBuyStroops ?? null,
+    nonce: params.nonce ?? null,
+    policyVersion: params.policyVersion ?? null,
+    quoteId: params.quoteId ?? null,
+    recipientAddress: params.recipientAddress ?? null,
+    sellAssetCode: params.sellAssetCode,
+    smartAccountId: params.smartAccountId,
+    sourceAssetIssuer: params.sourceAssetIssuer ?? null,
+    sourceAssetSacContractId: params.sourceAssetSacContractId ?? null,
+    version: APPROVAL_DIGEST_VERSION,
+  };
+
+  const ordered: Record<string, string | number | null> = {};
+  for (const key of Object.keys(fields).sort()) {
+    ordered[key] = fields[key];
+  }
+
+  const canonical = JSON.stringify(ordered);
   return createHash("sha256").update(canonical).digest("hex");
 }
 

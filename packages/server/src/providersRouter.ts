@@ -278,7 +278,13 @@ export function createProvidersRouter(config: ProvidersRouterConfig): Router {
     // Lightweight HTTP 402 gate when Testnet is not configured (allows x-simulated-payment in simulated mode)
     for (const def of paidRouteDefs) {
       router.use(def.path, (req: Request, res: Response, next) => {
-        if (req.header("x-simulated-payment") === "approved") {
+        const allowSimulatedBypass = !(
+          process.env.NODE_ENV === "production" && config.testnetConfigured
+        );
+        if (
+          allowSimulatedBypass &&
+          req.header("x-simulated-payment") === "approved"
+        ) {
           next();
           return;
         }

@@ -8,6 +8,7 @@ import {
   LIVE_SMART_ACCOUNT_ID,
   api,
   stellarContractUrl,
+  stroopsToNumber,
   truncateAddress,
   type HealthResponse,
 } from "@/lib/api";
@@ -46,6 +47,9 @@ export function AppHeader() {
   const [authType, setAuthType] = useState<AuthType | null>(null);
   const [networkMismatch, setNetworkMismatch] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [assetBalanceDisplay, setAssetBalanceDisplay] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     let active = true;
@@ -124,11 +128,36 @@ export function AppHeader() {
     : userSmartAccountId!;
   const assetSymbol = health?.mode.assetSymbol ?? "USDC";
 
+  useEffect(() => {
+    if (isMinimalHeader) return;
+    let active = true;
+    api
+      .getBalances(smartAccountId)
+      .then((res) => {
+        if (!active) return;
+        const match =
+          res.balances.find((b) => b.code === assetSymbol) ?? res.balances[0];
+        if (match) {
+          const num = stroopsToNumber(match.balanceStroops);
+          const formatted = Number.isInteger(num)
+            ? String(num)
+            : num.toFixed(num >= 10 ? 0 : 2);
+          setAssetBalanceDisplay(formatted);
+        }
+      })
+      .catch(() => {
+        // leave null when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, [smartAccountId, assetSymbol, isMinimalHeader]);
+
   return (
-    <header className="sticky top-0 z-40 px-3 pt-3 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-40 px-2.5 pt-3 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-[1280px]">
         <div
-          className="flex h-[58px] items-center justify-between gap-2 rounded-full border border-[var(--rule)] px-4 shadow-[0_2px_8px_rgba(20,20,18,0.03),0_12px_32px_-16px_rgba(20,20,18,0.12)] backdrop-blur-xl sm:px-5"
+          className="flex h-[58px] max-w-full items-center justify-between gap-1.5 overflow-hidden rounded-full border border-[var(--rule)] px-3 shadow-[0_2px_8px_rgba(20,20,18,0.03),0_12px_32px_-16px_rgba(20,20,18,0.12)] backdrop-blur-xl sm:gap-2 sm:px-5"
           style={{ backgroundColor: "rgba(255, 255, 255, 0.86)" }}
         >
           {/* Wordmark */}
@@ -172,10 +201,10 @@ export function AppHeader() {
           )}
 
           {/* Right Status Pill + Auth Controls + Mobile Drawer Button */}
-          <div className="flex min-w-0 shrink-0 items-center gap-2">
+          <div className="flex min-w-0 shrink items-center gap-1.5 sm:shrink-0 sm:gap-2">
             {!isMinimalHeader && (
-              <div className="flex min-w-0 items-center rounded-full border border-[var(--rule)] bg-[var(--bg)]/85 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-dim)]">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1">
+              <div className="flex max-w-full min-w-0 items-center overflow-hidden rounded-full border border-[var(--rule)] bg-[var(--bg)]/85 font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--ink-dim)] sm:tracking-[0.08em]">
+                <span className="inline-flex shrink-0 items-center gap-1.5 px-2 py-1 sm:px-2.5">
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       isDemoView
@@ -212,8 +241,10 @@ export function AppHeader() {
                   <ExternalLink className="h-2.5 w-2.5 text-[var(--ink-faint)]" />
                 </a>
 
-                <span className="rounded-r-full border-l border-[var(--rule)] bg-[var(--surface)] px-2.5 py-1 font-semibold text-[var(--gold)]">
-                  {assetSymbol}
+                <span className="shrink-0 whitespace-nowrap rounded-r-full border-l border-[var(--rule)] bg-[var(--surface)] px-2 py-1 font-semibold tabular-nums text-[var(--gold)] sm:px-2.5">
+                  {assetBalanceDisplay !== null
+                    ? `${assetSymbol} ${assetBalanceDisplay}`
+                    : assetSymbol}
                 </span>
               </div>
             )}

@@ -1,8 +1,15 @@
+import { lookup as dnsLookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type {
+  LookupStatus,
   ScenarioDefinition,
   ScenarioProviderFixture,
   StellarIntelSnapshot,
 } from "@evidencebudget/shared";
+
+export type StellarIntelSnapshotWithStatus = StellarIntelSnapshot & {
+  lookupStatus: LookupStatus;
+};
 
 const HORIZON_TESTNET_URL = "https://horizon-testnet.stellar.org";
 const HORIZON_MAINNET_URL = "https://horizon.stellar.org";
@@ -235,6 +242,8 @@ async function fetchStellarExpertDirectory(
   }
 }
 
+const SEP1_TOML_MAX_BYTES = 128 * 1024; // 128 KB
+
 function isSafePublicDomain(domain: string): boolean {
   if (!domain || domain.length > 253) return false;
   if (/[\s/@?#\\[\]:]/.test(domain)) return false;
@@ -256,29 +265,474 @@ function isSafePublicDomain(domain: string): boolean {
   return true;
 }
 
+function isPrivateOrReservedIpv4Octets(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): boolean {
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(b) ||
+    !Number.isInteger(c) ||
+    !Number.isInteger(d) ||
+    a < 0 ||
+    a > 255 ||
+    b < 0 ||
+    b > 255 ||
+    c < 0 ||
+    c > 255 ||
+    d < 0 ||
+    d > 255
+  ) {
+    return true;
+  }
+  if (a === 0) return true; // 0.0.0.0/8 unspecified
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol assignments
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
+  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function expandIpv6ToGroups(ip: string): number[] | null {
+  if (ip.includes("%")) return null;
+  let normalized = ip.toLowerCase();
+
+  // Convert trailing embedded IPv4 (e.g. ::ffff:127.0.0.1) into two 16-bit hex groups
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+    const ipv4Part = normalized.slice(lastColon + 1);
+    const octets = ipv4Part.split(".").map((part) => Number(part));
+    if (
+      octets.length !== 4 ||
+      octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)
+    ) {
+      return null;
+    }
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && missing < 0) return null;
+
+  const fullParts =
+    halves.length === 2
+      ? [...left, ...Array<string>(missing).fill("0"), ...right]
+      : left;
+  if (fullParts.length !== 8) return null;
+
+  const groups: number[] = [];
+  for (const part of fullParts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    groups.push(parseInt(part, 16));
+  }
+  return groups;
+}
+
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const trimmed = ip.trim();
+  const version = isIP(trimmed);
+  if (version === 4) {
+    const octets = trimmed.split(".").map((p) => Number(p));
+    if (octets.length !== 4) return true;
+    return isPrivateOrReservedIpv4Octets(
+      octets[0],
+      octets[1],
+      octets[2],
+      octets[3],
+    );
+  }
+  if (version === 6) {
+    const g = expandIpv6ToGroups(trimmed);
+    if (!g) return true;
+
+    // ::/128 (unspecified) or ::1/128 (loopback)
+    const firstSevenZero =
+      g[0] === 0 &&
+      g[1] === 0 &&
+      g[2] === 0 &&
+      g[3] === 0 &&
+      g[4] === 0 &&
+      g[5] === 0 &&
+      g[6] === 0;
+    if (firstSevenZero && (g[7] === 0 || g[7] === 1)) return true;
+
+    // ::ffff:0:0/96 (IPv4-mapped) or ::/96 (IPv4-compatible)
+    const firstFiveZero =
+      g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+    if (firstFiveZero && (g[5] === 0xffff || g[5] === 0)) {
+      const a = (g[6] >>> 8) & 0xff;
+      const b = g[6] & 0xff;
+      const c = (g[7] >>> 8) & 0xff;
+      const d = g[7] & 0xff;
+      return isPrivateOrReservedIpv4Octets(a, b, c, d);
+    }
+
+    // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
+    if (g[0] === 0x0064 && g[1] === 0xff9b) return true;
+    // 100::/64 (discard-only)
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+    // 2001:db8::/32 (documentation)
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+    // 2002::/16 (6to4 embedding IPv4)
+    if (g[0] === 0x2002) {
+      const a = (g[1] >>> 8) & 0xff;
+      const b = g[1] & 0xff;
+      const c = (g[2] >>> 8) & 0xff;
+      const d = g[2] & 0xff;
+      if (isPrivateOrReservedIpv4Octets(a, b, c, d)) return true;
+    }
+    // fc00::/7 (unique local)
+    if ((g[0] & 0xfe00) === 0xfc00) return true;
+    // fe80::/10 (link-local)
+    if ((g[0] & 0xffc0) === 0xfe80) return true;
+    // fec0::/10 (site-local, deprecated)
+    if ((g[0] & 0xffc0) === 0xfec0) return true;
+    // ff00::/8 (multicast)
+    if ((g[0] & 0xff00) === 0xff00) return true;
+
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validate domain syntax and resolve all A/AAAA DNS records, rejecting any
+ * private, loopback, link-local, CGNAT, multicast, or unspecified address.
+ */
+export async function assertSafePublicHost(hostname: string): Promise<void> {
+  if (!isSafePublicDomain(hostname)) {
+    throw new Error(`Unsafe or invalid public hostname: "${hostname}"`);
+  }
+  const records = await dnsLookup(hostname, { all: true });
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for "${hostname}"`);
+  }
+  for (const rec of records) {
+    if (!rec.address || isPrivateOrReservedIp(rec.address)) {
+      throw new Error(
+        `Hostname "${hostname}" resolved to non-public address "${rec.address}"`,
+      );
+    }
+  }
+}
+
+function stripTomlComment(line: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+    } else if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      }
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function parseTomlStringValue(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return null;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    let out = "";
+    let escaped = false;
+    for (let i = 1; i < trimmed.length - 1; i += 1) {
+      const ch = trimmed[i];
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        // Unescaped quote before end of string -> invalid single string value
+        return null;
+      } else {
+        out += ch;
+      }
+    }
+    return escaped ? null : out;
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    const inner = trimmed.slice(1, -1);
+    if (inner.includes("'")) return null;
+    return inner;
+  }
+  return null;
+}
+
+function extractQuotedStringsFromArray(arrayContent: string): string[] {
+  const values: string[] = [];
+  let i = 0;
+  const len = arrayContent.length;
+  while (i < len) {
+    const ch = arrayContent[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let val = "";
+      let escaped = false;
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        const c = arrayContent[i];
+        if (quote === '"' && escaped) {
+          val += c;
+          escaped = false;
+        } else if (quote === '"' && c === "\\") {
+          escaped = true;
+        } else if (c === quote) {
+          closed = true;
+          i += 1;
+          break;
+        } else {
+          val += c;
+        }
+        i += 1;
+      }
+      if (closed) {
+        values.push(val);
+      }
+    } else {
+      i += 1;
+    }
+  }
+  return values;
+}
+
+function findUnquotedClosingBracket(text: string): number {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+    } else if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      }
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === "]") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Structurally parse a SEP-1 stellar.toml document:
+ *  - Strips `#` comments outside quoted strings
+ *  - Parses top-level `ACCOUNTS = [...]` entries (single-line or multi-line)
+ *  - Parses `[[CURRENCIES]]` blocks (`issuer = "..."`, `code = "..."`)
+ *  - Extracts `ORG_NAME` from top-level or `[DOCUMENTATION]`
+ * Only marks `verified = true` if `address` is an exact entry in `ACCOUNTS`
+ * or an exact `issuer` in a `[[CURRENCIES]]` block.
+ */
+export function parseSep1Toml(
+  text: string,
+  address: string,
+): { verified: boolean; orgName?: string } {
+  const lines = text.split(/\r?\n/);
+  let section: "ROOT" | "DOCUMENTATION" | "CURRENCIES" | "OTHER" = "ROOT";
+  let orgName: string | undefined;
+  const accounts: string[] = [];
+  const currencies: Array<{ code?: string; issuer?: string }> = [];
+  let currentCurrency: { code?: string; issuer?: string } | null = null;
+
+  let collectingAccounts = false;
+  let accountsBuffer = "";
+
+  for (const rawLine of lines) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+
+    if (collectingAccounts) {
+      const closeIdx = findUnquotedClosingBracket(line);
+      if (closeIdx !== -1) {
+        accountsBuffer += "\n" + line.slice(0, closeIdx);
+        accounts.push(...extractQuotedStringsFromArray(accountsBuffer));
+        collectingAccounts = false;
+        accountsBuffer = "";
+      } else {
+        accountsBuffer += "\n" + line;
+      }
+      continue;
+    }
+
+    // Array-of-tables header: [[...]]
+    const arrayTableMatch = /^\[\[\s*([A-Za-z0-9_.-]+)\s*\]\]$/.exec(line);
+    if (arrayTableMatch) {
+      const header = arrayTableMatch[1];
+      if (header === "CURRENCIES") {
+        section = "CURRENCIES";
+        currentCurrency = {};
+        currencies.push(currentCurrency);
+      } else {
+        section = "OTHER";
+        currentCurrency = null;
+      }
+      continue;
+    }
+
+    // Standard table header: [...]
+    const tableMatch = /^\[\s*([A-Za-z0-9_.-]+)\s*\]$/.exec(line);
+    if (tableMatch) {
+      const header = tableMatch[1];
+      currentCurrency = null;
+      if (header === "DOCUMENTATION") {
+        section = "DOCUMENTATION";
+      } else {
+        section = "OTHER";
+      }
+      continue;
+    }
+
+    const eqIdx = line.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const rawValue = line.slice(eqIdx + 1).trim();
+
+    if (section === "ROOT" && key === "ACCOUNTS" && rawValue.startsWith("[")) {
+      const rest = rawValue.slice(1);
+      const closeIdx = findUnquotedClosingBracket(rest);
+      if (closeIdx !== -1) {
+        accounts.push(
+          ...extractQuotedStringsFromArray(rest.slice(0, closeIdx)),
+        );
+      } else {
+        collectingAccounts = true;
+        accountsBuffer = rest;
+      }
+      continue;
+    }
+
+    if ((section === "ROOT" || section === "DOCUMENTATION") && key === "ORG_NAME") {
+      const parsed = parseTomlStringValue(rawValue);
+      if (parsed && parsed.trim()) {
+        orgName = parsed.trim();
+      }
+      continue;
+    }
+
+    if (section === "CURRENCIES" && currentCurrency) {
+      if (key === "issuer") {
+        const parsed = parseTomlStringValue(rawValue);
+        if (parsed) currentCurrency.issuer = parsed.trim();
+      } else if (key === "code") {
+        const parsed = parseTomlStringValue(rawValue);
+        if (parsed) currentCurrency.code = parsed.trim();
+      }
+    }
+  }
+
+  const inAccounts = accounts.some((a) => a.trim() === address);
+  const inCurrencies = currencies.some((c) => c.issuer === address);
+
+  return {
+    verified: inAccounts || inCurrencies,
+    ...(orgName ? { orgName } : {}),
+  };
+}
+
+async function readResponseTextWithLimit(
+  res: Response,
+  maxBytes: number,
+): Promise<string | null> {
+  const contentLengthHeader = res.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return new TextDecoder("utf-8").decode(Buffer.concat(chunks));
+  }
+
+  const text = await res.text();
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    return null;
+  }
+  return text;
+}
+
 async function fetchSep1Toml(
   homeDomain: string,
   address: string,
 ): Promise<{ verified: boolean; orgName?: string }> {
   const cleanDomain = homeDomain.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  if (!isSafePublicDomain(cleanDomain)) {
-    return { verified: false };
-  }
   try {
+    await assertSafePublicHost(cleanDomain);
     const res = await fetchWithTimeout(
       `https://${cleanDomain}/.well-known/stellar.toml`,
-      {},
+      { redirect: "error" },
       ECOSYSTEM_TIMEOUT_MS,
     );
     if (!res.ok) return { verified: false };
-    const text = await res.text();
-    const orgMatch = /^\s*ORG_NAME\s*=\s*["']([^"'\n]+)["']/m.exec(text);
-    const orgName = orgMatch?.[1]?.trim();
-    const mentionsIssuer = text.includes(address);
-    return {
-      verified: mentionsIssuer,
-      ...(orgName ? { orgName } : {}),
-    };
+    const text = await readResponseTextWithLimit(res, SEP1_TOML_MAX_BYTES);
+    if (text === null) return { verified: false };
+    return parseSep1Toml(text, address);
   } catch {
     return { verified: false };
   }
@@ -408,7 +862,7 @@ async function fetchAccountIntel(
   network: "testnet" | "mainnet",
   fetchedAt: string,
   assetCode?: string,
-): Promise<StellarIntelSnapshot> {
+): Promise<StellarIntelSnapshotWithStatus> {
   const baseUrl =
     network === "mainnet" ? HORIZON_MAINNET_URL : HORIZON_TESTNET_URL;
   const networkLabel =
@@ -425,6 +879,7 @@ async function fetchAccountIntel(
       network,
       ...(assetCode ? { assetCode } : {}),
       exists: false,
+      lookupStatus: "NOT_FOUND",
       fetchedAt,
       riskFlags: ["Account not funded on network"],
       summary: `Account ${address.slice(0, 8)}…${address.slice(-6)} is not funded on ${networkLabel} (Horizon 404). Verify destination activation before releasing any payout.`,
@@ -550,6 +1005,7 @@ async function fetchAccountIntel(
     network,
     ...(assetCode ? { assetCode } : {}),
     exists: true,
+    lookupStatus: "OK",
     balanceXlm: nativeBal,
     ...(usdcBal !== undefined ? { balanceUsdc: usdcBal } : {}),
     ...(account.sequence ? { sequence: account.sequence } : {}),
@@ -575,7 +1031,7 @@ async function fetchContractIntel(
   address: string,
   network: "testnet" | "mainnet",
   fetchedAt: string,
-): Promise<StellarIntelSnapshot> {
+): Promise<StellarIntelSnapshotWithStatus> {
   const rpcUrl =
     network === "mainnet" ? SOROBAN_MAINNET_URL : SOROBAN_TESTNET_URL;
   const networkLabel =
@@ -653,6 +1109,7 @@ async function fetchContractIntel(
     addressType: "contract",
     network,
     exists,
+    lookupStatus: exists ? "OK" : "NOT_FOUND",
     ...(lastModifiedLedger !== undefined ? { lastModifiedLedger } : {}),
     fetchedAt,
     summary,
@@ -668,7 +1125,7 @@ export async function fetchStellarIntel(
   address: string,
   network: "testnet" | "mainnet" = "testnet",
   assetCodeOverride?: string,
-): Promise<StellarIntelSnapshot> {
+): Promise<StellarIntelSnapshotWithStatus> {
   const normalized = await resolveStellarTarget(address, network);
   const trimmed = normalized?.address ?? address.trim();
   const assetCode = assetCodeOverride ?? normalized?.assetCode;
@@ -681,6 +1138,7 @@ export async function fetchStellarIntel(
       addressType: "account",
       network,
       exists: false,
+      lookupStatus: "NOT_FOUND",
       fetchedAt,
       riskFlags: ["Invalid Stellar address format"],
       summary: `Address "${trimmed.slice(0, 32)}" is not a valid 56-character Stellar account (G...), Soroban contract (C...), or asset string (CODE-G...). Live on-chain lookup was skipped.`,
@@ -694,13 +1152,16 @@ export async function fetchStellarIntel(
     return await fetchContractIntel(trimmed, network, fetchedAt);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    const unavailableFlag =
+      addressType === "account" ? "HORIZON_UNAVAILABLE" : "RPC_UNAVAILABLE";
     return {
       address: trimmed,
       addressType,
       network,
       exists: false,
+      lookupStatus: "UNAVAILABLE",
       fetchedAt,
-      riskFlags: ["Live network lookup unavailable"],
+      riskFlags: [unavailableFlag, "Live network lookup unavailable"],
       summary: `Live ${network} lookup for ${addressType} ${trimmed.slice(0, 8)}…${trimmed.slice(-6)} could not be completed (${errMsg}). Proceeding with deterministic evidence evaluation.`,
     };
   }
@@ -754,8 +1215,33 @@ export function buildLiveStellarScenario(
   const recentTxCount = intel.recentTxCount ?? 0;
   const recentPaymentCount = intel.recentPaymentCount ?? 0;
 
+  const lookupUnavailable =
+    (intel as { lookupStatus?: LookupStatus }).lookupStatus === "UNAVAILABLE";
+
   // 1. FREE Registry Fixture (existence, balances, ledger sequence)
-  const registryFixture: ScenarioProviderFixture = !intel.exists
+  const registryFixture: ScenarioProviderFixture = lookupUnavailable
+    ? {
+        providerId: "provider-registry",
+        payload: {
+          providerId: "provider-registry",
+          evidenceType: "registry",
+          supplierId: intel.address,
+          supplierName: displayName,
+          verified: false,
+          hardRedFlag: false,
+          riskSignalBps: 5_000,
+          dimensionUpdates: { registration: 5_000 },
+          summary: clipText(intel.summary, 495),
+          findings: [
+            clipText(
+              `Live Stellar ${intel.network} lookup was unavailable; account/contract existence could not be confirmed.`,
+              295,
+            ),
+          ],
+          issuedAt,
+        },
+      }
+    : !intel.exists
     ? {
         providerId: "provider-registry",
         payload: {

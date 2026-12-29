@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: starter
     region: oregon
-    buildCommand: npm install && npm --workspace=@evidencebudget/shared run build && npm --workspace=@evidencebudget/engine run build && npm --workspace=@evidencebudget/stellar run build && npm --workspace=@evidencebudget/benchmark run build && npm --workspace=@evidencebudget/server run build
+    buildCommand: npm ci && npm --workspace=@evidencebudget/shared run build && npm --workspace=@evidencebudget/engine run build && npm --workspace=@evidencebudget/stellar run build && npm --workspace=@evidencebudget/benchmark run build && npm --workspace=@evidencebudget/server run build
     startCommand: npm --workspace=@evidencebudget/server run start
     healthCheckPath: /api/health
     disk:
@@ -21,8 +21,10 @@ services:
       - key: DATABASE_PATH
         value: /var/data/evidencebudget.db
       - key: CORS_ORIGIN
-        value: https://previa.expatq.lol
+        value: https://previa.expatq.lol,https://previa-puce-psi.vercel.app
       - key: OPERATOR_API_KEY
+        generateValue: true
+      - key: SESSION_HMAC_SECRET
         generateValue: true
       - key: RATE_LIMIT_MAX
         value: 30

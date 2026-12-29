@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Historical Archive (EvidenceBudget):** This document records an earlier EvidenceBudget / x402 PoC milestone and is preserved for historical context. For the current **Previa** architecture, deployed Testnet contracts, security remediations, and verification instructions, see the root [`README.md`](../README.md).
+
 # EvidenceBudget — 28-Scenario Strategy Benchmark
 
 > **Mode:** `simulated` | **Scenarios:** 28 | **Asset Unit:** XLM | **Generated:** 2026-12-25T04:06:31.103Z

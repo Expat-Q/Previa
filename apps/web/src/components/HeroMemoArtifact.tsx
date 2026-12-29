@@ -126,11 +126,14 @@ export function HeroMemoArtifact() {
 
         {/* Top Bar: Status + Sliding Tab Switcher */}
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-2 text-xs text-white/70">
+          <div className="inline-flex flex-wrap items-center gap-2 text-xs text-white/70">
             <span
               className={`animate-soft-pulse h-2 w-2 rounded-full ${toneDot(current.tone)}`}
             />
             <span>Stellar Testnet</span>
+            <span className="rounded-full border border-white/15 bg-white/10 px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-white/75">
+              ILLUSTRATIVE PREVIEW
+            </span>
           </div>
 
           <div

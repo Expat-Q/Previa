@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_POLICY_CONFIG,
+  canonicalizeBase64Url,
   type ActionExecutionRecord,
   type AddressRegistryEntry,
   type AddressRegistryStatus,
@@ -98,13 +99,85 @@ export type ApprovalRequestWithDigest = ApprovalRequest & {
   approvalDigest?: string | null;
 };
 
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export type SmartAccountDeployStatus = "PENDING" | "CONFIRMED" | "FAILED";
+
+export type SettlementStage =
+  | "AUTHORIZED"
+  | "FUNDING_PENDING"
+  | "FUNDING_CONFIRMED"
+  | "SWAP_PENDING"
+  | "SWAP_CONFIRMED"
+  | "DELIVERY_PENDING"
+  | "DELIVERY_CONFIRMED"
+  | "REFUND_PENDING"
+  | "REFUND_CONFIRMED"
+  | "RECOVERY_REQUIRED"
+  | "FAILED_BEFORE_FUNDS_MOVED";
+
+export type ExecutionReceiptWithSaga = ExecutionReceipt & {
+  settlementStage?: SettlementStage | null;
+  refundTxHash?: string | null;
+  recoveryNotes?: string | null;
+};
+
+export const ALLOWED_TX_INTENT_TRANSITIONS: Readonly<
+  Record<TxLifecycleState, readonly TxLifecycleState[]>
+> = Object.freeze({
+  INTENT_RECEIVED: ["INTENT_VALIDATED", "REJECTED", "TX_CANCELLED"],
+  INTENT_VALIDATED: [
+    "QUOTE_OBTAINED",
+    "RISK_ASSESSMENT_PENDING",
+    "REJECTED",
+    "TX_CANCELLED",
+  ],
+  QUOTE_OBTAINED: ["RISK_ASSESSMENT_PENDING", "REJECTED", "TX_CANCELLED"],
+  RISK_ASSESSMENT_PENDING: [
+    "POLICY_EVALUATION_PENDING",
+    "REJECTED",
+    "TX_CANCELLED",
+  ],
+  POLICY_EVALUATION_PENDING: [
+    "APPROVED",
+    "REJECTED",
+    "AWAITING_HUMAN_APPROVAL",
+  ],
+  APPROVED: ["EXECUTION_PENDING", "REJECTED", "TX_CANCELLED"],
+  REJECTED: [],
+  AWAITING_HUMAN_APPROVAL: [
+    "HUMAN_APPROVAL_GRANTED",
+    "HUMAN_APPROVAL_DENIED",
+    "APPROVAL_EXPIRED",
+    "TX_CANCELLED",
+  ],
+  HUMAN_APPROVAL_GRANTED: [
+    "EXECUTION_PENDING",
+    "APPROVAL_EXPIRED",
+    "TX_FAILED",
+    "TX_CANCELLED",
+  ],
+  HUMAN_APPROVAL_DENIED: ["TX_CANCELLED"],
+  APPROVAL_EXPIRED: [],
+  EXECUTION_PENDING: ["TX_SUBMITTED", "TX_CONFIRMED", "TX_FAILED", "TX_CANCELLED"],
+  TX_SUBMITTED: ["TX_CONFIRMED", "TX_FAILED"],
+  TX_CONFIRMED: [],
+  TX_FAILED: [],
+  TX_CANCELLED: [],
+});
+
 export interface ActivityIntentBundle {
   intent: TransactionIntentWithMode;
   quote: SwapQuote | null;
   riskReport: RiskReport | null;
   policyVerdict: PolicyVerdict | null;
   approval: ApprovalRequestWithDigest | null;
-  execution: ExecutionReceipt | null;
+  execution: ExecutionReceiptWithSaga | null;
+}
+
+export interface ApprovalWithIntentRecord {
+  approval: ApprovalRequestWithDigest;
+  intent: TransactionIntentWithMode;
 }
 
 export interface UserSmartAccountRecord {
@@ -113,7 +186,36 @@ export interface UserSmartAccountRecord {
   ruleAttached: boolean;
   authType: "freighter" | "passkey";
   credentialId: string | null;
+  passkeyPublicKeyHex: string | null;
+  agentPublicKey: string | null;
+  deployStatus: SmartAccountDeployStatus;
+  authenticatorCounter: number;
   createdAt: string;
+}
+
+export interface AuthChallengeRecord {
+  nonce: string;
+  kind: string;
+  subject: string;
+  payload: Record<string, unknown>;
+  expiresAtUnix: number;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export type ConsumeAuthChallengeResult =
+  | { ok: true; challenge: AuthChallengeRecord }
+  | {
+      ok: false;
+      reasonCode: "NOT_FOUND" | "KIND_MISMATCH" | "ALREADY_USED" | "EXPIRED";
+      reason: string;
+    };
+
+export interface ReadinessCheckResult {
+  ok: boolean;
+  path: string;
+  writable: boolean;
+  schemaVersion: number;
 }
 
 export type ResolveApprovalResult =
@@ -173,6 +275,26 @@ interface AddressRegistryRow {
   last_outcome: string | null;
   notes: string;
   updated_at: string;
+}
+
+interface AccountAddressRegistryRow {
+  smart_account_id: string;
+  address: string;
+  list_type: string;
+  reason: string;
+  added_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AuthChallengeRow {
+  nonce: string;
+  kind: string;
+  subject: string;
+  payload_json: string;
+  expires_at_unix: number;
+  used_at: string | null;
+  created_at: string;
 }
 
 interface QuoteRow {
@@ -317,6 +439,38 @@ function mapAddressRegistryRow(row: AddressRegistryRow): AddressRegistryEntry {
     lastOutcome: row.last_outcome as DecisionOutcome | null,
     notes: row.notes,
     updatedAt: row.updated_at,
+  };
+}
+
+function mapAccountAddressRegistryRow(
+  row: AccountAddressRegistryRow,
+): AddressRegistryEntry {
+  return {
+    address: row.address,
+    label: row.added_by,
+    status: row.list_type as AddressRegistryStatus,
+    lastSessionId: null,
+    lastOutcome: null,
+    notes: row.reason,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapAuthChallengeRow(row: AuthChallengeRow): AuthChallengeRecord {
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+  } catch {
+    payload = {};
+  }
+  return {
+    nonce: row.nonce,
+    kind: row.kind,
+    subject: row.subject,
+    payload,
+    expiresAtUnix: Number(row.expires_at_unix),
+    usedAt: row.used_at ?? null,
+    createdAt: row.created_at,
   };
 }
 
@@ -502,6 +656,9 @@ interface TxExecutionRow {
   fee_charged_stroops: string | null;
   executed_amount_stroops: string;
   error_message: string | null;
+  settlement_stage?: string | null;
+  refund_tx_hash?: string | null;
+  recovery_notes?: string | null;
   created_at: string;
 }
 
@@ -522,18 +679,30 @@ interface UserSmartAccountRow {
   rule_attached: number;
   auth_type: string;
   credential_id: string | null;
+  passkey_public_key_hex?: string | null;
+  agent_public_key?: string | null;
+  deploy_status?: string | null;
+  authenticator_counter?: number | null;
   created_at: string;
 }
 
 function mapUserSmartAccountRow(
   row: UserSmartAccountRow,
 ): UserSmartAccountRecord {
+  const deployStatus: SmartAccountDeployStatus =
+    row.deploy_status === "PENDING" || row.deploy_status === "FAILED"
+      ? row.deploy_status
+      : "CONFIRMED";
   return {
     smartAccountId: row.smart_account_id,
     ownerPublicKey: row.owner_public_key,
     ruleAttached: row.rule_attached === 1,
     authType: row.auth_type === "passkey" ? "passkey" : "freighter",
     credentialId: row.credential_id ?? null,
+    passkeyPublicKeyHex: row.passkey_public_key_hex ?? null,
+    agentPublicKey: row.agent_public_key ?? null,
+    deployStatus,
+    authenticatorCounter: Number(row.authenticator_counter ?? 0),
     createdAt: row.created_at,
   };
 }
@@ -623,7 +792,7 @@ function mapTxApprovalRow(row: TxApprovalRow): ApprovalRequestWithDigest {
   };
 }
 
-function mapTxExecutionRow(row: TxExecutionRow): ExecutionReceipt {
+function mapTxExecutionRow(row: TxExecutionRow): ExecutionReceiptWithSaga {
   return {
     id: row.id,
     intentId: row.intent_id,
@@ -633,6 +802,9 @@ function mapTxExecutionRow(row: TxExecutionRow): ExecutionReceipt {
     feeChargedStroops: row.fee_charged_stroops,
     executedAmountStroops: row.executed_amount_stroops,
     errorMessage: row.error_message,
+    settlementStage: (row.settlement_stage as SettlementStage | null) ?? null,
+    refundTxHash: row.refund_tx_hash ?? null,
+    recoveryNotes: row.recovery_notes ?? null,
     createdAt: row.created_at,
   };
 }
@@ -675,10 +847,77 @@ export class EvidenceBudgetDB {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
 
-    this.initSchema();
+    this.runMigrations();
   }
 
-  private initSchema(): void {
+  private getSchemaVersion(): number {
+    const row = this.db.prepare("PRAGMA user_version").get() as unknown as
+      | { user_version: number }
+      | undefined;
+    return Number(row?.user_version ?? 0);
+  }
+
+  private getColumnNames(tableName: string): Set<string> {
+    const cols = this.db
+      .prepare(`PRAGMA table_info(${tableName})`)
+      .all() as Array<{ name: string }>;
+    return new Set(cols.map((c) => c.name));
+  }
+
+  private addColumnIfMissing(
+    tableName: string,
+    columnName: string,
+    columnDef: string,
+  ): void {
+    const cols = this.getColumnNames(tableName);
+    if (!cols.has(columnName)) {
+      this.db.exec(
+        `ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef};`,
+      );
+    }
+  }
+
+  /**
+   * Idempotent, non-destructive versioned SQLite migrations driven by `PRAGMA user_version`.
+   * Preserves all existing rows when upgrading from pre-versioned (v0) or v1 databases.
+   */
+  private runMigrations(): void {
+    const currentVersion = this.getSchemaVersion();
+
+    if (currentVersion < 1) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.applyMigrationV1();
+        this.db.exec("PRAGMA user_version = 1;");
+        this.db.exec("COMMIT");
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // already rolled back
+        }
+        throw err;
+      }
+    }
+
+    if (this.getSchemaVersion() < 2) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.applyMigrationV2();
+        this.db.exec("PRAGMA user_version = 2;");
+        this.db.exec("COMMIT");
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // already rolled back
+        }
+        throw err;
+      }
+    }
+  }
+
+  private applyMigrationV1(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
@@ -969,63 +1208,150 @@ export class EvidenceBudgetDB {
         nowIso,
       );
 
-    // Safe column migration for pre-existing SQLite databases
-    const sessionColumns = this.db
-      .prepare(`PRAGMA table_info(sessions)`)
-      .all() as Array<{ name: string }>;
-    const colNames = new Set(sessionColumns.map((c) => c.name));
-    if (!colNames.has("target_address")) {
-      this.db.exec(`ALTER TABLE sessions ADD COLUMN target_address TEXT;`);
-    }
-    if (!colNames.has("stellar_intel_json")) {
-      this.db.exec(`ALTER TABLE sessions ADD COLUMN stellar_intel_json TEXT;`);
-    }
-
-    const txIntentCols = new Set(
-      (
-        this.db.prepare(`PRAGMA table_info(tx_intents)`).all() as Array<{
-          name: string;
-        }>
-      ).map((c) => c.name),
+    // Safe column migration for pre-existing SQLite databases (v0 -> v1)
+    this.addColumnIfMissing("sessions", "target_address", "TEXT");
+    this.addColumnIfMissing("sessions", "stellar_intel_json", "TEXT");
+    this.addColumnIfMissing(
+      "tx_intents",
+      "mode",
+      "TEXT DEFAULT 'simulated'",
     );
-    if (!txIntentCols.has("mode")) {
-      this.db.exec(
-        `ALTER TABLE tx_intents ADD COLUMN mode TEXT DEFAULT 'simulated';`,
-      );
-    }
-
-    const txApprovalCols = new Set(
-      (
-        this.db.prepare(`PRAGMA table_info(tx_approvals)`).all() as Array<{
-          name: string;
-        }>
-      ).map((c) => c.name),
+    this.addColumnIfMissing("tx_approvals", "approval_digest", "TEXT");
+    this.addColumnIfMissing(
+      "user_smart_accounts",
+      "auth_type",
+      "TEXT NOT NULL DEFAULT 'freighter'",
     );
-    if (!txApprovalCols.has("approval_digest")) {
-      this.db.exec(`ALTER TABLE tx_approvals ADD COLUMN approval_digest TEXT;`);
-    }
-
-    const userAccountCols = new Set(
-      (
-        this.db
-          .prepare(`PRAGMA table_info(user_smart_accounts)`)
-          .all() as Array<{ name: string }>
-      ).map((c) => c.name),
-    );
-    if (!userAccountCols.has("auth_type")) {
-      this.db.exec(
-        `ALTER TABLE user_smart_accounts ADD COLUMN auth_type TEXT NOT NULL DEFAULT 'freighter';`,
-      );
-    }
-    if (!userAccountCols.has("credential_id")) {
-      this.db.exec(
-        `ALTER TABLE user_smart_accounts ADD COLUMN credential_id TEXT;`,
-      );
-    }
+    this.addColumnIfMissing("user_smart_accounts", "credential_id", "TEXT");
     this.db.exec(
       `CREATE INDEX IF NOT EXISTS idx_user_smart_accounts_credential
          ON user_smart_accounts (credential_id);`,
     );
+  }
+
+  private applyMigrationV2(): void {
+    // 1. Passkey & Smart Account table hardening (DB-01 / DB-03 / DB-06 / BE-01)
+    this.addColumnIfMissing(
+      "user_smart_accounts",
+      "passkey_public_key_hex",
+      "TEXT",
+    );
+    this.addColumnIfMissing(
+      "user_smart_accounts",
+      "agent_public_key",
+      "TEXT",
+    );
+    this.addColumnIfMissing(
+      "user_smart_accounts",
+      "deploy_status",
+      "TEXT NOT NULL DEFAULT 'CONFIRMED'",
+    );
+    this.addColumnIfMissing(
+      "user_smart_accounts",
+      "authenticator_counter",
+      "INTEGER NOT NULL DEFAULT 0",
+    );
+
+    // Canonicalize existing credential_id values and deduplicate before creating UNIQUE partial index
+    const existingCredRows = this.db
+      .prepare(
+        `SELECT smart_account_id, credential_id
+         FROM user_smart_accounts
+         WHERE credential_id IS NOT NULL
+         ORDER BY created_at DESC`,
+      )
+      .all() as Array<{ smart_account_id: string; credential_id: string }>;
+
+    const seenCredentials = new Set<string>();
+    const updateCredStmt = this.db.prepare(
+      `UPDATE user_smart_accounts SET credential_id = ? WHERE smart_account_id = ?`,
+    );
+    for (const row of existingCredRows) {
+      const canonical = canonicalizeBase64Url(row.credential_id);
+      if (!canonical || seenCredentials.has(canonical)) {
+        updateCredStmt.run(null, row.smart_account_id);
+      } else {
+        seenCredentials.add(canonical);
+        if (canonical !== row.credential_id) {
+          updateCredStmt.run(canonical, row.smart_account_id);
+        }
+      }
+    }
+
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_user_smart_accounts_credential_unique
+        ON user_smart_accounts(credential_id)
+        WHERE credential_id IS NOT NULL;
+    `);
+
+    // 2. Challenge-response table for Freighter & Passkey auth (BE-02)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS auth_challenges (
+        nonce TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        expires_at_unix INTEGER NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_auth_challenges_expires
+        ON auth_challenges (expires_at_unix);
+    `);
+
+    // 3. Account-scoped address registry (DB-08)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS account_address_registry (
+        smart_account_id TEXT NOT NULL,
+        address TEXT NOT NULL,
+        list_type TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (smart_account_id, address)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_account_address_registry_account
+        ON account_address_registry (smart_account_id, updated_at DESC);
+    `);
+
+    // 4. Durable swap saga columns on tx_executions (DB-10 / SEC-04)
+    this.addColumnIfMissing("tx_executions", "settlement_stage", "TEXT");
+    this.addColumnIfMissing("tx_executions", "refund_tx_hash", "TEXT");
+    this.addColumnIfMissing("tx_executions", "recovery_notes", "TEXT");
+
+    // 5. Missing performance indexes (DB-11) — guard with sqlite_master check so partial v1 DBs migrate safely
+    const tableExists = (table: string): boolean => {
+      const row = this.db
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
+        )
+        .get(table) as { name?: string } | undefined;
+      return Boolean(row?.name);
+    };
+
+    if (tableExists("quotes")) {
+      this.db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_quotes_session ON quotes (session_id, created_at ASC);`,
+      );
+    }
+    if (tableExists("evidence")) {
+      this.db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence (session_id, created_at ASC);`,
+      );
+    }
+    if (tableExists("tx_intents")) {
+      this.db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_tx_intents_source ON tx_intents (source_address, created_at DESC);`,
+      );
+    }
+    if (tableExists("tx_executions")) {
+      this.db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_tx_executions_status_created ON tx_executions (status, created_at DESC);`,
+      );
+    }
   }
 
   public createSession(session: ResearchSession): ResearchSession {
@@ -1574,7 +1900,48 @@ export class EvidenceBudgetDB {
 
   public upsertAddressRegistry(
     entry: AddressRegistryEntry,
+    smartAccountId?: string,
+    addedBy?: string,
   ): AddressRegistryEntry {
+    return this.upsertAddressRegistryEntry(entry, smartAccountId, addedBy);
+  }
+
+  public upsertAddressRegistryEntry(
+    entry: AddressRegistryEntry,
+    smartAccountId?: string,
+    addedBy?: string,
+  ): AddressRegistryEntry {
+    const cleanAccount = smartAccountId?.trim();
+    if (cleanAccount) {
+      const nowIso = entry.updatedAt || new Date().toISOString();
+      const actor = addedBy?.trim() || entry.label || "account_owner";
+      this.db
+        .prepare(
+          `INSERT INTO account_address_registry (
+            smart_account_id, address, list_type, reason, added_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(smart_account_id, address) DO UPDATE SET
+            list_type = excluded.list_type,
+            reason = excluded.reason,
+            added_by = excluded.added_by,
+            updated_at = excluded.updated_at`,
+        )
+        .run(
+          cleanAccount,
+          entry.address,
+          entry.status,
+          entry.notes,
+          actor,
+          nowIso,
+          nowIso,
+        );
+      return {
+        ...entry,
+        label: actor,
+        updatedAt: nowIso,
+      };
+    }
+
     this.db
       .prepare(
         `INSERT INTO address_registry (
@@ -1600,18 +1967,64 @@ export class EvidenceBudgetDB {
     return entry;
   }
 
-  public getAddressRegistryEntry(address: string): AddressRegistryEntry | null {
+  public getAddressRegistryEntry(
+    address: string,
+    smartAccountId?: string,
+  ): AddressRegistryEntry | null {
+    const cleanAccount = smartAccountId?.trim();
+    if (cleanAccount) {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM account_address_registry
+           WHERE smart_account_id = ? AND address = ?`,
+        )
+        .get(cleanAccount, address) as unknown as
+        | AccountAddressRegistryRow
+        | undefined;
+      return row ? mapAccountAddressRegistryRow(row) : null;
+    }
+
     const row = this.db
       .prepare(`SELECT * FROM address_registry WHERE address = ?`)
       .get(address) as unknown as AddressRegistryRow | undefined;
     return row ? mapAddressRegistryRow(row) : null;
   }
 
-  public listAddressRegistry(): AddressRegistryEntry[] {
+  public listAddressRegistry(smartAccountId?: string): AddressRegistryEntry[] {
+    const cleanAccount = smartAccountId?.trim();
+    if (cleanAccount) {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM account_address_registry
+           WHERE smart_account_id = ?
+           ORDER BY updated_at DESC`,
+        )
+        .all(cleanAccount) as unknown as AccountAddressRegistryRow[];
+      return rows.map(mapAccountAddressRegistryRow);
+    }
+
     const rows = this.db
       .prepare(`SELECT * FROM address_registry ORDER BY updated_at DESC`)
       .all() as unknown as AddressRegistryRow[];
     return rows.map(mapAddressRegistryRow);
+  }
+
+  public deleteAddressRegistryEntry(
+    address: string,
+    smartAccountId?: string,
+  ): boolean {
+    const cleanAccount = smartAccountId?.trim();
+    const res = cleanAccount
+      ? this.db
+          .prepare(
+            `DELETE FROM account_address_registry
+             WHERE smart_account_id = ? AND address = ?`,
+          )
+          .run(cleanAccount, address)
+      : this.db
+          .prepare(`DELETE FROM address_registry WHERE address = ?`)
+          .run(address);
+    return Number(res.changes ?? 0) > 0;
   }
 
   public getLedgerSummaryStats(): {
@@ -1955,6 +2368,15 @@ export class EvidenceBudgetDB {
         throw new Error(`TransactionIntent "${intentId}" not found.`);
       }
 
+      const currentState = row.state as TxLifecycleState;
+      const allowedNext = ALLOWED_TX_INTENT_TRANSITIONS[currentState] ?? [];
+      if (!allowedNext.includes(nextState)) {
+        this.db.exec("ROLLBACK");
+        throw new Error(
+          `Illegal TransactionIntent state transition for "${intentId}": ${currentState} -> ${nextState}.`,
+        );
+      }
+
       this.db
         .prepare(
           `UPDATE tx_intents SET state = ?, updated_at = ? WHERE id = ?`,
@@ -2109,6 +2531,23 @@ export class EvidenceBudgetDB {
     return row ? mapTxApprovalRow(row) : null;
   }
 
+  public getApprovalWithIntentById(
+    approvalId: string,
+  ): ApprovalWithIntentRecord | null {
+    const approvalRow = this.db
+      .prepare(`SELECT * FROM tx_approvals WHERE id = ?`)
+      .get(approvalId) as unknown as TxApprovalRow | undefined;
+    if (!approvalRow) return null;
+    const intentRow = this.db
+      .prepare(`SELECT * FROM tx_intents WHERE id = ?`)
+      .get(approvalRow.intent_id) as unknown as TxIntentRow | undefined;
+    if (!intentRow) return null;
+    return {
+      approval: mapTxApprovalRow(approvalRow),
+      intent: mapTxIntentRow(intentRow),
+    };
+  }
+
   /**
    * Atomically resolve a PENDING human approval request inside `BEGIN IMMEDIATE`.
    * Prevents double-approval / race conditions and enforces expiration.
@@ -2217,13 +2656,27 @@ export class EvidenceBudgetDB {
     }
   }
 
-  public saveExecutionReceipt(receipt: ExecutionReceipt): ExecutionReceipt {
+  public saveExecutionReceipt(
+    receipt: ExecutionReceiptWithSaga,
+  ): ExecutionReceiptWithSaga {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO tx_executions (
+        `INSERT INTO tx_executions (
           id, intent_id, status, transaction_hash, ledger_sequence,
-          fee_charged_stroops, executed_amount_stroops, error_message, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          fee_charged_stroops, executed_amount_stroops, error_message,
+          settlement_stage, refund_tx_hash, recovery_notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          intent_id = excluded.intent_id,
+          status = excluded.status,
+          transaction_hash = excluded.transaction_hash,
+          ledger_sequence = excluded.ledger_sequence,
+          fee_charged_stroops = excluded.fee_charged_stroops,
+          executed_amount_stroops = excluded.executed_amount_stroops,
+          error_message = excluded.error_message,
+          settlement_stage = COALESCE(excluded.settlement_stage, tx_executions.settlement_stage),
+          refund_tx_hash = COALESCE(excluded.refund_tx_hash, tx_executions.refund_tx_hash),
+          recovery_notes = COALESCE(excluded.recovery_notes, tx_executions.recovery_notes)`,
       )
       .run(
         receipt.id,
@@ -2234,6 +2687,9 @@ export class EvidenceBudgetDB {
         receipt.feeChargedStroops,
         receipt.executedAmountStroops,
         receipt.errorMessage,
+        receipt.settlementStage ?? null,
+        receipt.refundTxHash ?? null,
+        receipt.recoveryNotes ?? null,
         receipt.createdAt,
       );
     return receipt;
@@ -2241,7 +2697,7 @@ export class EvidenceBudgetDB {
 
   public getExecutionReceiptByIntent(
     intentId: string,
-  ): ExecutionReceipt | null {
+  ): ExecutionReceiptWithSaga | null {
     const row = this.db
       .prepare(
         `SELECT * FROM tx_executions WHERE intent_id = ? ORDER BY created_at DESC LIMIT 1`,
@@ -2250,22 +2706,359 @@ export class EvidenceBudgetDB {
     return row ? mapTxExecutionRow(row) : null;
   }
 
-  public listActivityIntents(limit = 50): ActivityIntentBundle[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM tx_intents ORDER BY created_at DESC LIMIT ?`)
-      .all(limit) as unknown as TxIntentRow[];
+  public updateExecutionSettlementStage(
+    executionId: string,
+    stage: SettlementStage,
+    patch: {
+      status?: ExecutionReceipt["status"];
+      transactionHash?: string | null;
+      ledgerSequence?: number | null;
+      feeChargedStroops?: string | null;
+      refundTxHash?: string | null;
+      recoveryNotes?: string | null;
+      errorMessage?: string | null;
+    } = {},
+  ): ExecutionReceiptWithSaga | null {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(`SELECT * FROM tx_executions WHERE id = ?`)
+        .get(executionId) as unknown as TxExecutionRow | undefined;
 
-    return rows.map((row) => {
-      const intent = mapTxIntentRow(row);
-      return {
-        intent,
-        quote: this.getSwapQuoteByIntent(intent.id),
-        riskReport: this.getRiskReportByIntent(intent.id),
-        policyVerdict: this.getPolicyVerdictByIntent(intent.id),
-        approval: this.getApprovalByIntent(intent.id),
-        execution: this.getExecutionReceiptByIntent(intent.id),
-      };
-    });
+      if (!existing) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+
+      const nextStatus = patch.status ?? existing.status;
+      const nextTxHash =
+        patch.transactionHash !== undefined
+          ? patch.transactionHash
+          : existing.transaction_hash;
+      const nextLedger =
+        patch.ledgerSequence !== undefined
+          ? patch.ledgerSequence
+          : existing.ledger_sequence;
+      const nextFee =
+        patch.feeChargedStroops !== undefined
+          ? patch.feeChargedStroops
+          : existing.fee_charged_stroops;
+      const nextRefundHash =
+        patch.refundTxHash !== undefined
+          ? patch.refundTxHash
+          : (existing.refund_tx_hash ?? null);
+      const nextRecoveryNotes =
+        patch.recoveryNotes !== undefined
+          ? patch.recoveryNotes
+          : (existing.recovery_notes ?? null);
+      const nextError =
+        patch.errorMessage !== undefined
+          ? patch.errorMessage
+          : existing.error_message;
+
+      this.db
+        .prepare(
+          `UPDATE tx_executions
+           SET status = ?,
+               transaction_hash = ?,
+               ledger_sequence = ?,
+               fee_charged_stroops = ?,
+               settlement_stage = ?,
+               refund_tx_hash = ?,
+               recovery_notes = ?,
+               error_message = ?
+           WHERE id = ?`,
+        )
+        .run(
+          nextStatus,
+          nextTxHash,
+          nextLedger,
+          nextFee,
+          stage,
+          nextRefundHash,
+          nextRecoveryNotes,
+          nextError,
+          executionId,
+        );
+
+      const updated = this.db
+        .prepare(`SELECT * FROM tx_executions WHERE id = ?`)
+        .get(executionId) as unknown as TxExecutionRow;
+
+      this.db.exec("COMMIT");
+      return mapTxExecutionRow(updated);
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
+  public listUnresolvedExecutions(
+    smartAccountId?: string,
+  ): ExecutionReceiptWithSaga[] {
+    const cleanAccount = smartAccountId?.trim();
+    const rows = (
+      cleanAccount
+        ? this.db
+            .prepare(
+              `SELECT e.*
+               FROM tx_executions e
+               JOIN tx_intents i ON i.id = e.intent_id
+               WHERE i.source_address = ?
+                 AND (
+                   e.status = 'SUBMITTED'
+                   OR e.settlement_stage IN (
+                     'AUTHORIZED',
+                     'FUNDING_PENDING',
+                     'FUNDING_CONFIRMED',
+                     'SWAP_PENDING',
+                     'SWAP_CONFIRMED',
+                     'DELIVERY_PENDING',
+                     'REFUND_PENDING',
+                     'RECOVERY_REQUIRED'
+                   )
+                 )
+               ORDER BY e.created_at ASC`,
+            )
+            .all(cleanAccount)
+        : this.db
+            .prepare(
+              `SELECT * FROM tx_executions
+               WHERE status = 'SUBMITTED'
+                  OR settlement_stage IN (
+                    'AUTHORIZED',
+                    'FUNDING_PENDING',
+                    'FUNDING_CONFIRMED',
+                    'SWAP_PENDING',
+                    'SWAP_CONFIRMED',
+                    'DELIVERY_PENDING',
+                    'REFUND_PENDING',
+                    'RECOVERY_REQUIRED'
+                  )
+               ORDER BY created_at ASC`,
+            )
+            .all()
+    ) as unknown as TxExecutionRow[];
+
+    return rows.map(mapTxExecutionRow);
+  }
+
+  public listActivityIntents(
+    limit = 50,
+    smartAccountId?: string,
+  ): ActivityIntentBundle[] {
+    const cleanAccount = smartAccountId?.trim();
+    const rows = (
+      cleanAccount
+        ? this.db
+            .prepare(
+              `SELECT * FROM tx_intents
+               WHERE source_address = ?
+               ORDER BY created_at DESC
+               LIMIT ?`,
+            )
+            .all(cleanAccount, limit)
+        : this.db
+            .prepare(
+              `SELECT * FROM tx_intents
+               ORDER BY created_at DESC
+               LIMIT ?`,
+            )
+            .all(limit)
+    ) as unknown as TxIntentRow[];
+
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const intents = rows.map(mapTxIntentRow);
+    const intentIds = intents.map((i) => i.id);
+    const placeholders = intentIds.map(() => "?").join(", ");
+
+    const quoteMap = new Map<string, SwapQuote>();
+    const quoteRows = this.db
+      .prepare(
+        `SELECT * FROM tx_quotes
+         WHERE intent_id IN (${placeholders})
+         ORDER BY created_at DESC`,
+      )
+      .all(...intentIds) as unknown as TxQuoteRow[];
+    for (const r of quoteRows) {
+      if (!quoteMap.has(r.intent_id)) {
+        quoteMap.set(r.intent_id, mapTxQuoteRow(r));
+      }
+    }
+
+    const riskMap = new Map<string, RiskReport>();
+    const riskRows = this.db
+      .prepare(
+        `SELECT * FROM tx_risk_reports
+         WHERE intent_id IN (${placeholders})
+         ORDER BY created_at DESC`,
+      )
+      .all(...intentIds) as unknown as TxRiskReportRow[];
+    for (const r of riskRows) {
+      if (!riskMap.has(r.intent_id)) {
+        riskMap.set(r.intent_id, mapTxRiskReportRow(r));
+      }
+    }
+
+    const verdictMap = new Map<string, PolicyVerdict>();
+    const verdictRows = this.db
+      .prepare(
+        `SELECT * FROM tx_policy_verdicts
+         WHERE intent_id IN (${placeholders})
+         ORDER BY created_at DESC`,
+      )
+      .all(...intentIds) as unknown as TxPolicyVerdictRow[];
+    for (const r of verdictRows) {
+      if (!verdictMap.has(r.intent_id)) {
+        verdictMap.set(r.intent_id, mapTxPolicyVerdictRow(r));
+      }
+    }
+
+    const approvalMap = new Map<string, ApprovalRequestWithDigest>();
+    const approvalRows = this.db
+      .prepare(
+        `SELECT * FROM tx_approvals
+         WHERE intent_id IN (${placeholders})
+         ORDER BY created_at DESC`,
+      )
+      .all(...intentIds) as unknown as TxApprovalRow[];
+    for (const r of approvalRows) {
+      if (!approvalMap.has(r.intent_id)) {
+        approvalMap.set(r.intent_id, mapTxApprovalRow(r));
+      }
+    }
+
+    const executionMap = new Map<string, ExecutionReceiptWithSaga>();
+    const executionRows = this.db
+      .prepare(
+        `SELECT * FROM tx_executions
+         WHERE intent_id IN (${placeholders})
+         ORDER BY created_at DESC`,
+      )
+      .all(...intentIds) as unknown as TxExecutionRow[];
+    for (const r of executionRows) {
+      if (!executionMap.has(r.intent_id)) {
+        executionMap.set(r.intent_id, mapTxExecutionRow(r));
+      }
+    }
+
+    return intents.map((intent) => ({
+      intent,
+      quote: quoteMap.get(intent.id) ?? null,
+      riskReport: riskMap.get(intent.id) ?? null,
+      policyVerdict: verdictMap.get(intent.id) ?? null,
+      approval: approvalMap.get(intent.id) ?? null,
+      execution: executionMap.get(intent.id) ?? null,
+    }));
+  }
+
+  public listApprovalRequests(
+    options?:
+      | {
+          status?: ApprovalStatus;
+          smartAccountId?: string;
+          limit?: number;
+        }
+      | string,
+  ): ApprovalWithIntentRecord[] {
+    const normalized =
+      typeof options === "string"
+        ? { smartAccountId: options }
+        : (options ?? {});
+    const cleanAccount = normalized.smartAccountId?.trim();
+    const limit = normalized.limit ?? 50;
+
+    const conditions: string[] = [];
+    const args: Array<string | number> = [];
+
+    if (normalized.status) {
+      conditions.push("a.status = ?");
+      args.push(normalized.status);
+    }
+    if (cleanAccount) {
+      conditions.push("i.source_address = ?");
+      args.push(cleanAccount);
+    }
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    args.push(limit);
+
+    const rows = this.db
+      .prepare(
+        `SELECT
+           a.id AS a_id,
+           a.intent_id AS a_intent_id,
+           a.status AS a_status,
+           a.requested_reason AS a_requested_reason,
+           a.reviewer AS a_reviewer,
+           a.decision_notes AS a_decision_notes,
+           a.approval_digest AS a_approval_digest,
+           a.expires_at AS a_expires_at,
+           a.resolved_at AS a_resolved_at,
+           a.created_at AS a_created_at,
+           i.id AS i_id,
+           i.action_type AS i_action_type,
+           i.network AS i_network,
+           i.source_address AS i_source_address,
+           i.destination_address AS i_destination_address,
+           i.source_asset_json AS i_source_asset_json,
+           i.destination_asset_json AS i_destination_asset_json,
+           i.amount_stroops AS i_amount_stroops,
+           i.max_slippage_bps AS i_max_slippage_bps,
+           i.memo AS i_memo,
+           i.state AS i_state,
+           i.mode AS i_mode,
+           i.idempotency_key AS i_idempotency_key,
+           i.created_at AS i_created_at,
+           i.updated_at AS i_updated_at
+         FROM tx_approvals a
+         JOIN tx_intents i ON i.id = a.intent_id
+         ${whereClause}
+         ORDER BY a.created_at DESC
+         LIMIT ?`,
+      )
+      .all(...args) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      approval: mapTxApprovalRow({
+        id: r.a_id as string,
+        intent_id: r.a_intent_id as string,
+        status: r.a_status as string,
+        requested_reason: r.a_requested_reason as string,
+        reviewer: (r.a_reviewer as string | null) ?? null,
+        decision_notes: (r.a_decision_notes as string | null) ?? null,
+        approval_digest: (r.a_approval_digest as string | null) ?? null,
+        expires_at: r.a_expires_at as string,
+        resolved_at: (r.a_resolved_at as string | null) ?? null,
+        created_at: r.a_created_at as string,
+      }),
+      intent: mapTxIntentRow({
+        id: r.i_id as string,
+        action_type: r.i_action_type as string,
+        network: r.i_network as string,
+        source_address: r.i_source_address as string,
+        destination_address: (r.i_destination_address as string | null) ?? null,
+        source_asset_json: r.i_source_asset_json as string,
+        destination_asset_json:
+          (r.i_destination_asset_json as string | null) ?? null,
+        amount_stroops: r.i_amount_stroops as string,
+        max_slippage_bps: (r.i_max_slippage_bps as number | null) ?? null,
+        memo: (r.i_memo as string | null) ?? null,
+        state: r.i_state as string,
+        mode: (r.i_mode as string | null) ?? null,
+        idempotency_key: r.i_idempotency_key as string,
+        created_at: r.i_created_at as string,
+        updated_at: r.i_updated_at as string,
+      }),
+    }));
   }
 
   public getPolicyConfig(smartAccountId?: string): PolicyConfig {
@@ -2470,17 +3263,39 @@ export class EvidenceBudgetDB {
     }
   }
 
+  /**
+   * Guarded release of a daily-spend reservation in `tx_executions`.
+   * NEVER releases daily spend if funds already moved on-chain (`FUNDING_CONFIRMED`
+   * or later) or if the execution is already `CONFIRMED` / `FAILED` / `CANCELLED`.
+   */
   public releaseFailedExecution(
     executionId: string,
     errorMessage: string,
-  ): void {
-    this.db
-      .prepare(
-        `UPDATE tx_executions
-         SET status = 'FAILED', executed_amount_stroops = '0', error_message = ?
-         WHERE id = ?`,
-      )
-      .run(errorMessage, executionId);
+  ): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const res = this.db
+        .prepare(
+          `UPDATE tx_executions
+           SET status = 'FAILED',
+               executed_amount_stroops = '0',
+               error_message = ?,
+               settlement_stage = COALESCE(settlement_stage, 'FAILED_BEFORE_FUNDS_MOVED')
+           WHERE id = ?
+             AND status = 'SUBMITTED'
+             AND (settlement_stage IS NULL OR settlement_stage = 'FAILED_BEFORE_FUNDS_MOVED')`,
+        )
+        .run(errorMessage, executionId);
+      this.db.exec("COMMIT");
+      return Number(res.changes ?? 0) > 0;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
   }
 
   public purgeLegacyB2BRegistryEntries(): number {
@@ -2495,44 +3310,96 @@ export class EvidenceBudgetDB {
 
   public upsertUserSmartAccount(params: {
     smartAccountId: string;
-    ownerPublicKey: string;
+    ownerPublicKey?: string;
     ruleAttached?: boolean;
     authType?: "freighter" | "passkey";
     credentialId?: string | null;
+    passkeyPublicKeyHex?: string | null;
+    agentPublicKey?: string | null;
+    deployStatus?: SmartAccountDeployStatus;
+    authenticatorCounter?: number;
     createdAt?: string;
   }): UserSmartAccountRecord {
     const nowIso = params.createdAt ?? new Date().toISOString();
     const ruleAttachedInt = params.ruleAttached ? 1 : 0;
     const authType = params.authType ?? "freighter";
-    const credentialId = params.credentialId ?? null;
+    const deployStatus: SmartAccountDeployStatus =
+      params.deployStatus ?? "CONFIRMED";
+    const authenticatorCounter =
+      typeof params.authenticatorCounter === "number" &&
+      Number.isInteger(params.authenticatorCounter) &&
+      params.authenticatorCounter >= 0
+        ? params.authenticatorCounter
+        : 0;
+
+    let normalizedCredentialId: string | null = null;
+    if (params.credentialId) {
+      const canon = canonicalizeBase64Url(params.credentialId);
+      if (!canon) {
+        throw new Error("Invalid credentialId format (must be valid base64url).");
+      }
+      normalizedCredentialId = canon;
+    }
+
+    // NEVER store the server agent key as owner_public_key for passkey accounts
+    const rawOwner = params.ownerPublicKey?.trim() ?? "";
+    const ownerPublicKey =
+      authType === "passkey"
+        ? ""
+        : rawOwner;
+
+    const passkeyPublicKeyHex = params.passkeyPublicKeyHex?.trim() || null;
+    const agentPublicKey = params.agentPublicKey?.trim() || null;
 
     this.db
       .prepare(
         `INSERT INTO user_smart_accounts (
-          smart_account_id, owner_public_key, rule_attached, auth_type, credential_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          smart_account_id, owner_public_key, rule_attached, auth_type,
+          credential_id, passkey_public_key_hex, agent_public_key,
+          deploy_status, authenticator_counter, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(smart_account_id) DO UPDATE SET
-          owner_public_key = excluded.owner_public_key,
           rule_attached = MAX(user_smart_accounts.rule_attached, excluded.rule_attached),
-          auth_type = CASE
-            WHEN ? IS NOT NULL THEN excluded.auth_type
-            ELSE user_smart_accounts.auth_type
+          deploy_status = CASE
+            WHEN ? IS NOT NULL THEN excluded.deploy_status
+            ELSE user_smart_accounts.deploy_status
           END,
-          credential_id = COALESCE(excluded.credential_id, user_smart_accounts.credential_id)`,
+          passkey_public_key_hex = COALESCE(
+            user_smart_accounts.passkey_public_key_hex,
+            excluded.passkey_public_key_hex
+          ),
+          agent_public_key = COALESCE(
+            excluded.agent_public_key,
+            user_smart_accounts.agent_public_key
+          ),
+          authenticator_counter = MAX(
+            user_smart_accounts.authenticator_counter,
+            excluded.authenticator_counter
+          ),
+          credential_id = COALESCE(
+            user_smart_accounts.credential_id,
+            excluded.credential_id
+          )`,
       )
       .run(
         params.smartAccountId,
-        params.ownerPublicKey,
+        ownerPublicKey,
         ruleAttachedInt,
         authType,
-        credentialId,
+        normalizedCredentialId,
+        passkeyPublicKeyHex,
+        agentPublicKey,
+        deployStatus,
+        authenticatorCounter,
         nowIso,
-        params.authType ?? null,
+        params.deployStatus ?? null,
       );
 
     const row = this.db
       .prepare(
-        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type, credential_id, created_at
+        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                credential_id, passkey_public_key_hex, agent_public_key,
+                deploy_status, authenticator_counter, created_at
          FROM user_smart_accounts
          WHERE smart_account_id = ?`,
       )
@@ -2541,17 +3408,275 @@ export class EvidenceBudgetDB {
     return mapUserSmartAccountRow(row);
   }
 
+  public registerPendingUserSmartAccount(params: {
+    smartAccountId: string;
+    authType: "freighter" | "passkey";
+    ownerPublicKey?: string;
+    credentialId?: string | null;
+    passkeyPublicKeyHex?: string | null;
+    agentPublicKey?: string | null;
+    createdAt?: string;
+  }): UserSmartAccountRecord {
+    return this.upsertUserSmartAccount({
+      smartAccountId: params.smartAccountId,
+      ownerPublicKey:
+        params.authType === "passkey" ? "" : (params.ownerPublicKey ?? ""),
+      ruleAttached: false,
+      authType: params.authType,
+      credentialId: params.credentialId ?? null,
+      passkeyPublicKeyHex: params.passkeyPublicKeyHex ?? null,
+      agentPublicKey: params.agentPublicKey ?? null,
+      deployStatus: "PENDING",
+      authenticatorCounter: 0,
+      createdAt: params.createdAt,
+    });
+  }
+
+  public finalizeUserSmartAccount(params: {
+    smartAccountId: string;
+    deployStatus: "CONFIRMED" | "FAILED";
+    ruleAttached?: boolean;
+    agentPublicKey?: string | null;
+    passkeyPublicKeyHex?: string | null;
+  }): UserSmartAccountRecord | null {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(
+          `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                  credential_id, passkey_public_key_hex, agent_public_key,
+                  deploy_status, authenticator_counter, created_at
+           FROM user_smart_accounts
+           WHERE smart_account_id = ?`,
+        )
+        .get(params.smartAccountId) as unknown as
+        | UserSmartAccountRow
+        | undefined;
+
+      if (!existing) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+
+      const nextRuleAttached =
+        params.ruleAttached !== undefined
+          ? Math.max(existing.rule_attached, params.ruleAttached ? 1 : 0)
+          : existing.rule_attached;
+      const nextAgentKey =
+        params.agentPublicKey?.trim() || existing.agent_public_key || null;
+      const nextPasskeyHex =
+        existing.passkey_public_key_hex ||
+        params.passkeyPublicKeyHex?.trim() ||
+        null;
+
+      this.db
+        .prepare(
+          `UPDATE user_smart_accounts
+           SET deploy_status = ?,
+               rule_attached = ?,
+               agent_public_key = ?,
+               passkey_public_key_hex = ?
+           WHERE smart_account_id = ?`,
+        )
+        .run(
+          params.deployStatus,
+          nextRuleAttached,
+          nextAgentKey,
+          nextPasskeyHex,
+          params.smartAccountId,
+        );
+
+      const updated = this.db
+        .prepare(
+          `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                  credential_id, passkey_public_key_hex, agent_public_key,
+                  deploy_status, authenticator_counter, created_at
+           FROM user_smart_accounts
+           WHERE smart_account_id = ?`,
+        )
+        .get(params.smartAccountId) as unknown as UserSmartAccountRow;
+
+      this.db.exec("COMMIT");
+      return mapUserSmartAccountRow(updated);
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
+  public updatePasskeyCounter(
+    smartAccountId: string,
+    newCounter: number,
+  ): UserSmartAccountRecord | null {
+    if (!Number.isInteger(newCounter) || newCounter < 0) {
+      throw new Error(
+        `Invalid passkey authenticator counter: ${String(newCounter)}`,
+      );
+    }
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(
+          `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                  credential_id, passkey_public_key_hex, agent_public_key,
+                  deploy_status, authenticator_counter, created_at
+           FROM user_smart_accounts
+           WHERE smart_account_id = ? AND auth_type = 'passkey'`,
+        )
+        .get(smartAccountId) as unknown as UserSmartAccountRow | undefined;
+
+      if (!existing) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+
+      const prevCounter = Number(existing.authenticator_counter ?? 0);
+      if (prevCounter > 0 && newCounter <= prevCounter) {
+        this.db.exec("ROLLBACK");
+        throw new Error(
+          `Passkey authenticator counter regression detected for "${smartAccountId}" (stored=${prevCounter}, received=${newCounter}).`,
+        );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE user_smart_accounts
+           SET authenticator_counter = ?
+           WHERE smart_account_id = ? AND auth_type = 'passkey'`,
+        )
+        .run(newCounter, smartAccountId);
+
+      const updated = this.db
+        .prepare(
+          `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                  credential_id, passkey_public_key_hex, agent_public_key,
+                  deploy_status, authenticator_counter, created_at
+           FROM user_smart_accounts
+           WHERE smart_account_id = ?`,
+        )
+        .get(smartAccountId) as unknown as UserSmartAccountRow;
+
+      this.db.exec("COMMIT");
+      return mapUserSmartAccountRow(updated);
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
+  public recoverPasskeySmartAccount(params: {
+    smartAccountId: string;
+    credentialId: string;
+    passkeyPublicKeyHex: string;
+    agentPublicKey?: string | null;
+    ruleAttached?: boolean;
+    deployStatus?: SmartAccountDeployStatus;
+    createdAt?: string;
+  }): UserSmartAccountRecord {
+    const canonCred = canonicalizeBase64Url(params.credentialId);
+    if (!canonCred) {
+      throw new Error("Invalid credentialId format for passkey recovery.");
+    }
+    const cleanPubKeyHex = params.passkeyPublicKeyHex.trim();
+    if (!cleanPubKeyHex) {
+      throw new Error("passkeyPublicKeyHex is required for passkey recovery.");
+    }
+    const nowIso = params.createdAt ?? new Date().toISOString();
+    const deployStatus: SmartAccountDeployStatus =
+      params.deployStatus ?? "CONFIRMED";
+    const ruleAttachedInt = params.ruleAttached === false ? 0 : 1;
+    const agentPublicKey = params.agentPublicKey?.trim() || null;
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(
+          `SELECT smart_account_id, auth_type FROM user_smart_accounts WHERE smart_account_id = ?`,
+        )
+        .get(params.smartAccountId) as unknown as
+        | { smart_account_id: string; auth_type: string }
+        | undefined;
+
+      if (existing && existing.auth_type !== "passkey") {
+        this.db.exec("ROLLBACK");
+        throw new Error(
+          `Cannot recover smart account "${params.smartAccountId}" as passkey: account is registered as "${existing.auth_type}".`,
+        );
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO user_smart_accounts (
+            smart_account_id, owner_public_key, rule_attached, auth_type,
+            credential_id, passkey_public_key_hex, agent_public_key,
+            deploy_status, authenticator_counter, created_at
+          ) VALUES (?, '', ?, 'passkey', ?, ?, ?, ?, 0, ?)
+          ON CONFLICT(smart_account_id) DO UPDATE SET
+            credential_id = COALESCE(user_smart_accounts.credential_id, excluded.credential_id),
+            passkey_public_key_hex = COALESCE(user_smart_accounts.passkey_public_key_hex, excluded.passkey_public_key_hex),
+            agent_public_key = COALESCE(excluded.agent_public_key, user_smart_accounts.agent_public_key),
+            rule_attached = MAX(user_smart_accounts.rule_attached, excluded.rule_attached),
+            deploy_status = excluded.deploy_status`,
+        )
+        .run(
+          params.smartAccountId,
+          ruleAttachedInt,
+          canonCred,
+          cleanPubKeyHex,
+          agentPublicKey,
+          deployStatus,
+          nowIso,
+        );
+
+      const row = this.db
+        .prepare(
+          `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                  credential_id, passkey_public_key_hex, agent_public_key,
+                  deploy_status, authenticator_counter, created_at
+           FROM user_smart_accounts
+           WHERE smart_account_id = ?`,
+        )
+        .get(params.smartAccountId) as unknown as UserSmartAccountRow;
+
+      this.db.exec("COMMIT");
+      return mapUserSmartAccountRow(row);
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
   public listUserSmartAccountsByOwner(
     ownerPublicKey: string,
   ): UserSmartAccountRecord[] {
+    const cleanOwner = ownerPublicKey.trim();
+    if (!cleanOwner) {
+      return [];
+    }
     const rows = this.db
       .prepare(
-        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type, credential_id, created_at
+        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                credential_id, passkey_public_key_hex, agent_public_key,
+                deploy_status, authenticator_counter, created_at
          FROM user_smart_accounts
          WHERE owner_public_key = ?
+           AND auth_type = 'freighter'
          ORDER BY created_at DESC`,
       )
-      .all(ownerPublicKey) as unknown as UserSmartAccountRow[];
+      .all(cleanOwner) as unknown as UserSmartAccountRow[];
 
     return rows.map(mapUserSmartAccountRow);
   }
@@ -2559,15 +3684,21 @@ export class EvidenceBudgetDB {
   public getUserSmartAccountByCredentialId(
     credentialId: string,
   ): UserSmartAccountRecord | null {
+    const canonical = canonicalizeBase64Url(credentialId);
+    if (!canonical) {
+      return null;
+    }
     const row = this.db
       .prepare(
-        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type, credential_id, created_at
+        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                credential_id, passkey_public_key_hex, agent_public_key,
+                deploy_status, authenticator_counter, created_at
          FROM user_smart_accounts
          WHERE credential_id = ?
          ORDER BY created_at DESC
          LIMIT 1`,
       )
-      .get(credentialId) as unknown as UserSmartAccountRow | undefined;
+      .get(canonical) as unknown as UserSmartAccountRow | undefined;
 
     return row ? mapUserSmartAccountRow(row) : null;
   }
@@ -2577,7 +3708,9 @@ export class EvidenceBudgetDB {
   ): UserSmartAccountRecord | null {
     const row = this.db
       .prepare(
-        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type, credential_id, created_at
+        `SELECT smart_account_id, owner_public_key, rule_attached, auth_type,
+                credential_id, passkey_public_key_hex, agent_public_key,
+                deploy_status, authenticator_counter, created_at
          FROM user_smart_accounts
          WHERE smart_account_id = ?
          LIMIT 1`,
@@ -2585,6 +3718,172 @@ export class EvidenceBudgetDB {
       .get(smartAccountId) as unknown as UserSmartAccountRow | undefined;
 
     return row ? mapUserSmartAccountRow(row) : null;
+  }
+
+  /**
+   * Create a single-use authentication challenge (Freighter / Passkey challenge-response).
+   */
+  public createAuthChallenge(params: {
+    nonce: string;
+    kind: string;
+    subject: string;
+    payload?: Record<string, unknown>;
+    expiresAtUnix: number;
+    createdAt?: string;
+  }): AuthChallengeRecord {
+    const createdAt = params.createdAt ?? new Date().toISOString();
+    const payload = params.payload ?? {};
+    this.db
+      .prepare(
+        `INSERT INTO auth_challenges (
+          nonce, kind, subject, payload_json, expires_at_unix, used_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(
+        params.nonce,
+        params.kind,
+        params.subject,
+        JSON.stringify(payload),
+        params.expiresAtUnix,
+        createdAt,
+      );
+
+    return {
+      nonce: params.nonce,
+      kind: params.kind,
+      subject: params.subject,
+      payload,
+      expiresAtUnix: params.expiresAtUnix,
+      usedAt: null,
+      createdAt,
+    };
+  }
+
+  /**
+   * Atomically consume a single-use auth challenge inside `BEGIN IMMEDIATE`.
+   * Rejects missing, kind-mismatched, already-used, or expired challenges.
+   */
+  public consumeAuthChallenge(
+    nonce: string,
+    expectedKind: string,
+    nowUnixSec?: number,
+  ): ConsumeAuthChallengeResult {
+    const nowUnix = nowUnixSec ?? Math.floor(Date.now() / 1000);
+    const usedAt = new Date(nowUnix * 1000).toISOString();
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(`SELECT * FROM auth_challenges WHERE nonce = ?`)
+        .get(nonce) as unknown as AuthChallengeRow | undefined;
+
+      if (!row) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "NOT_FOUND",
+          reason: "Authentication challenge not found.",
+        };
+      }
+
+      if (row.kind !== expectedKind) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "KIND_MISMATCH",
+          reason: `Challenge kind mismatch (expected "${expectedKind}").`,
+        };
+      }
+
+      if (row.used_at !== null) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "ALREADY_USED",
+          reason: "Authentication challenge has already been consumed.",
+        };
+      }
+
+      if (Number(row.expires_at_unix) <= nowUnix) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "EXPIRED",
+          reason: "Authentication challenge has expired.",
+        };
+      }
+
+      const res = this.db
+        .prepare(
+          `UPDATE auth_challenges
+           SET used_at = ?
+           WHERE nonce = ? AND used_at IS NULL AND expires_at_unix > ?`,
+        )
+        .run(usedAt, nonce, nowUnix);
+
+      if (Number(res.changes ?? 0) !== 1) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "ALREADY_USED",
+          reason: "Authentication challenge could not be consumed atomically.",
+        };
+      }
+
+      this.db.exec("COMMIT");
+      return {
+        ok: true,
+        challenge: {
+          ...mapAuthChallengeRow(row),
+          usedAt,
+        },
+      };
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
+  public pruneExpiredAuthChallenges(nowUnixSec?: number): number {
+    const nowUnix = nowUnixSec ?? Math.floor(Date.now() / 1000);
+    const res = this.db
+      .prepare(`DELETE FROM auth_challenges WHERE expires_at_unix <= ?`)
+      .run(nowUnix);
+    return Number(res.changes ?? 0);
+  }
+
+  public checkReadiness(): ReadinessCheckResult {
+    let schemaVersion = 0;
+    let writable = false;
+    try {
+      schemaVersion = this.getSchemaVersion();
+      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("ROLLBACK");
+      writable = true;
+    } catch {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      writable = false;
+    }
+    return {
+      ok: writable && schemaVersion >= CURRENT_SCHEMA_VERSION,
+      path: this.dbPath,
+      writable,
+      schemaVersion,
+    };
+  }
+
+  public checkpointWal(): void {
+    if (this.dbPath !== ":memory:") {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    }
   }
 
   public close(): void {
