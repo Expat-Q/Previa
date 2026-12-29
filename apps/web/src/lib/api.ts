@@ -149,10 +149,12 @@ export interface UserAccountsResponse {
 export interface PrepareDeployResponse {
   unsignedXdr: string;
   smartAccountId: string;
+  deployOpId?: string;
 }
 
 export interface PrepareUnsignedXdrResponse {
   unsignedXdr: string;
+  deployOpId?: string;
 }
 
 export interface SubmitUserAccountTxRequest {
@@ -160,6 +162,7 @@ export interface SubmitUserAccountTxRequest {
   ownerPublicKey?: string;
   smartAccountId?: string;
   ruleAttached?: boolean;
+  deployOpId?: string;
 }
 
 export interface SubmitUserAccountTxResponse {
@@ -190,11 +193,15 @@ export type SettlementStage =
   | "REFUND_PENDING"
   | "REFUND_CONFIRMED"
   | "RECOVERY_REQUIRED"
+  | "SUBMITTED_UNKNOWN"
   | "FAILED_BEFORE_FUNDS_MOVED";
 
 export type ExecutionReceiptWithSaga = ExecutionReceipt & {
-  settlementStage?: SettlementStage | null;
+  fundingTxHash?: string | null;
+  swapTxHash?: string | null;
+  deliveryTxHash?: string | null;
   refundTxHash?: string | null;
+  settlementStage?: SettlementStage | string | null;
   recoveryNotes?: string | null;
 };
 

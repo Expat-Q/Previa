@@ -429,6 +429,7 @@ export default function LoginPage() {
         ownerPublicKey,
         smartAccountId: prep.smartAccountId,
         ruleAttached: false,
+        deployOpId: prep.deployOpId,
       });
       setStoredUserSmartAccount(prep.smartAccountId);
       setStoredSessionToken(submitted.sessionToken ?? null);
@@ -476,6 +477,7 @@ export default function LoginPage() {
         ownerPublicKey,
         smartAccountId: targetId,
         ruleAttached: true,
+        deployOpId: prep.deployOpId,
       });
       setStoredSessionToken(submittedRule.sessionToken ?? null);
       router.push("/gate");

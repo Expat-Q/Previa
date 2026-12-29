@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import https from "node:https";
 import { isIP } from "node:net";
 import type {
   LookupStatus,
@@ -6,6 +7,8 @@ import type {
   ScenarioProviderFixture,
   StellarIntelSnapshot,
 } from "@evidencebudget/shared";
+
+const NATIVE_FETCH = globalThis.fetch;
 
 export type StellarIntelSnapshotWithStatus = StellarIntelSnapshot & {
   lookupStatus: LookupStatus;
@@ -244,7 +247,7 @@ async function fetchStellarExpertDirectory(
 
 const SEP1_TOML_MAX_BYTES = 128 * 1024; // 128 KB
 
-function isSafePublicDomain(domain: string): boolean {
+export function isSafePublicDomain(domain: string): boolean {
   if (!domain || domain.length > 253) return false;
   if (/[\s/@?#\\[\]:]/.test(domain)) return false;
   if (domain.includes("..")) return false;
@@ -413,11 +416,14 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-/**
- * Validate domain syntax and resolve all A/AAAA DNS records, rejecting any
- * private, loopback, link-local, CGNAT, multicast, or unspecified address.
- */
-export async function assertSafePublicHost(hostname: string): Promise<void> {
+interface ValidatedIpRecord {
+  address: string;
+  family: 4 | 6;
+}
+
+async function resolveAndValidatePublicHost(
+  hostname: string,
+): Promise<ValidatedIpRecord[]> {
   if (!isSafePublicDomain(hostname)) {
     throw new Error(`Unsafe or invalid public hostname: "${hostname}"`);
   }
@@ -425,13 +431,169 @@ export async function assertSafePublicHost(hostname: string): Promise<void> {
   if (!Array.isArray(records) || records.length === 0) {
     throw new Error(`DNS lookup returned no addresses for "${hostname}"`);
   }
+  const validated: ValidatedIpRecord[] = [];
   for (const rec of records) {
     if (!rec.address || isPrivateOrReservedIp(rec.address)) {
       throw new Error(
         `Hostname "${hostname}" resolved to non-public address "${rec.address}"`,
       );
     }
+    const family = rec.family === 4 || rec.family === 6 ? rec.family : isIP(rec.address);
+    if (family !== 4 && family !== 6) {
+      throw new Error(
+        `Hostname "${hostname}" resolved to invalid IP family for "${rec.address}"`,
+      );
+    }
+    validated.push({ address: rec.address, family });
   }
+  return validated;
+}
+
+/**
+ * Validate domain syntax and resolve all A/AAAA DNS records, rejecting any
+ * private, loopback, link-local, CGNAT, multicast, or unspecified address.
+ */
+export async function assertSafePublicHost(hostname: string): Promise<void> {
+  await resolveAndValidatePublicHost(hostname);
+}
+
+/**
+ * Fetch an HTTPS URL as UTF-8 text while pinning the TCP/TLS connection to a
+ * single DNS-validated public IP (preventing DNS rebinding TOCTOU SSRF).
+ * Rejects any HTTP 3xx redirect, enforces `maxBytes` on streamed chunks, and
+ * enforces `timeoutMs` on the request lifecycle.
+ */
+export async function fetchPinnedHttpsText(
+  url: string,
+  opts: { timeoutMs: number; maxBytes: number },
+): Promise<string | null> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Pinned fetch requires https: protocol, got "${parsed.protocol}"`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Pinned fetch rejects URLs containing credentials");
+  }
+
+  const hostname = parsed.hostname;
+  const validated = await resolveAndValidatePublicHost(hostname);
+  const pinned = validated[0];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+
+  return await new Promise<string | null>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const req = https.request(
+      {
+        protocol: "https:",
+        hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "GET",
+        servername: hostname,
+        headers: {
+          Host: parsed.host,
+          Accept: "text/plain, application/toml;q=0.9, */*;q=0.1",
+          "User-Agent": "EvidenceBudget-SEP1/1.0",
+        },
+        signal: controller.signal,
+        lookup: (
+          _host: string,
+          lookupOpts: unknown,
+          cb: (
+            err: NodeJS.ErrnoException | null,
+            address: string | Array<{ address: string; family: number }>,
+            family?: number,
+          ) => void,
+        ) => {
+          const wantsAll =
+            typeof lookupOpts === "object" &&
+            lookupOpts !== null &&
+            "all" in lookupOpts &&
+            Boolean((lookupOpts as { all?: unknown }).all);
+          if (wantsAll) {
+            cb(null, [{ address: pinned.address, family: pinned.family }]);
+          } else {
+            cb(null, pinned.address, pinned.family);
+          }
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+
+        // Explicitly reject ANY HTTP 3xx redirect (301, 302, 303, 307, 308, etc.)
+        if (status >= 300 && status < 400) {
+          res.resume();
+          req.destroy();
+          finish(() => reject(new Error(`HTTP redirect (${status}) rejected`)));
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          finish(() => resolve(null));
+          return;
+        }
+
+        const contentLengthHeader = res.headers["content-length"];
+        if (contentLengthHeader !== undefined) {
+          const declared = Number(
+            Array.isArray(contentLengthHeader)
+              ? contentLengthHeader[0]
+              : contentLengthHeader,
+          );
+          if (Number.isFinite(declared) && declared > opts.maxBytes) {
+            res.destroy();
+            req.destroy();
+            finish(() => resolve(null));
+            return;
+          }
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+
+        res.on("data", (chunk: Buffer | string) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.byteLength;
+          if (totalBytes > opts.maxBytes) {
+            res.destroy();
+            req.destroy();
+            finish(() => resolve(null));
+            return;
+          }
+          chunks.push(buf);
+        });
+
+        res.on("end", () => {
+          finish(() => resolve(Buffer.concat(chunks).toString("utf8")));
+        });
+
+        res.on("error", (err) => {
+          finish(() => reject(err));
+        });
+      },
+    );
+
+    req.setTimeout(opts.timeoutMs, () => {
+      req.destroy(new Error(`Pinned HTTPS request timed out after ${opts.timeoutMs}ms`));
+    });
+
+    req.on("error", (err) => {
+      finish(() => reject(err));
+    });
+
+    req.end();
+  });
 }
 
 function stripTomlComment(line: string): string {
@@ -722,15 +884,25 @@ async function fetchSep1Toml(
   address: string,
 ): Promise<{ verified: boolean; orgName?: string }> {
   const cleanDomain = homeDomain.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const tomlUrl = `https://${cleanDomain}/.well-known/stellar.toml`;
   try {
-    await assertSafePublicHost(cleanDomain);
-    const res = await fetchWithTimeout(
-      `https://${cleanDomain}/.well-known/stellar.toml`,
-      { redirect: "error" },
-      ECOSYSTEM_TIMEOUT_MS,
-    );
-    if (!res.ok) return { verified: false };
-    const text = await readResponseTextWithLimit(res, SEP1_TOML_MAX_BYTES);
+    let text: string | null;
+    if (globalThis.fetch !== NATIVE_FETCH) {
+      // Test harness mocked globalThis.fetch: still enforce SSRF host validation first
+      await assertSafePublicHost(cleanDomain);
+      const res = await fetchWithTimeout(
+        tomlUrl,
+        { redirect: "error" },
+        ECOSYSTEM_TIMEOUT_MS,
+      );
+      if (!res.ok) return { verified: false };
+      text = await readResponseTextWithLimit(res, SEP1_TOML_MAX_BYTES);
+    } else {
+      text = await fetchPinnedHttpsText(tomlUrl, {
+        timeoutMs: ECOSYSTEM_TIMEOUT_MS,
+        maxBytes: SEP1_TOML_MAX_BYTES,
+      });
+    }
     if (text === null) return { verified: false };
     return parseSep1Toml(text, address);
   } catch {

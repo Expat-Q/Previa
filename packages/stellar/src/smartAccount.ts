@@ -6,6 +6,7 @@ import {
   BASE_FEE,
   Keypair,
   Operation,
+  StrKey,
   TransactionBuilder,
   nativeToScVal,
   scValToNative,
@@ -1879,6 +1880,145 @@ export function derivePasskeyDeploySalt(seed: string): Buffer {
     .createHash("sha256")
     .update(`previa-passkey-v1:${trimmed}`, "utf8")
     .digest();
+}
+
+/**
+ * Deterministically compute the exact Soroban Smart Account contract ID (`C...`)
+ * for a Passkey Smart Account before broadcasting `deployPasskeySmartAccount`.
+ *
+ * Uses the exact same deployer address (`deployerPublicKey`), salt
+ * (`derivePasskeyDeploySalt(credentialIdBase64Url)`), and Soroban
+ * `HashIdPreimage::EnvelopeTypeContractId` preimage derivation used on-chain.
+ */
+export function computeDeterministicPasskeySmartAccountId(params: {
+  credentialIdBase64Url: string;
+  deployerPublicKey: string;
+  networkPassphrase?: string;
+}): string {
+  const networkPassphrase =
+    params.networkPassphrase ?? STELLAR_TESTNET.NETWORK_PASSPHRASE;
+  const deployer = params.deployerPublicKey.trim();
+  if (!deployer) {
+    throw new Error("deployerPublicKey must be a non-empty Stellar address");
+  }
+  const salt = derivePasskeyDeploySalt(params.credentialIdBase64Url);
+  const networkId = crypto
+    .createHash("sha256")
+    .update(networkPassphrase, "utf8")
+    .digest();
+
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId,
+      contractIdPreimage:
+        xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+          new xdr.ContractIdPreimageFromAddress({
+            address: Address.fromString(deployer).toScAddress(),
+            salt,
+          }),
+        ),
+    }),
+  );
+
+  const contractIdHash = crypto
+    .createHash("sha256")
+    .update(preimage.toXdr())
+    .digest();
+
+  return StrKey.encodeContract(contractIdHash);
+}
+
+export interface VerifyFreighterOwnerResult {
+  verified: boolean;
+  matchedRuleId: number | null;
+  reason?: string;
+}
+
+/**
+ * Pure helper to inspect a `ContextRule` and verify whether `expectedOwnerPublicKey`
+ * (Stellar `G...` address) is registered as a `Delegated` signer on a `Default` (Admin)
+ * context rule.
+ */
+export function matchDelegatedOwnerInRule(
+  rule: Pick<ContextRule, "context_type" | "signers">,
+  expectedOwnerPublicKey: string,
+): boolean {
+  if (rule.context_type?.tag !== "Default") {
+    return false;
+  }
+  const normalizedExpected = expectedOwnerPublicKey.trim();
+  if (!StrKey.isValidEd25519PublicKey(normalizedExpected)) {
+    return false;
+  }
+
+  for (const signer of rule.signers) {
+    if (signer.tag !== "Delegated") continue;
+    const [delegatedAddress] = signer.values;
+    if (delegatedAddress === normalizedExpected) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Probe active `Default` (Admin) context rules (`[0, 2, 1]`) on `smartAccountId`
+ * via `get_context_rule` to verify that `expectedOwnerPublicKey` is genuinely
+ * registered as a `Delegated(Address(expectedOwnerPublicKey))` signer on-chain.
+ */
+export async function verifyFreighterOwnerOnChain(
+  rpcUrl: string,
+  smartAccountId: string,
+  expectedOwnerPublicKey: string,
+  networkPassphrase: string = STELLAR_TESTNET.NETWORK_PASSPHRASE,
+): Promise<VerifyFreighterOwnerResult> {
+  const normalizedOwner = expectedOwnerPublicKey.trim();
+  if (!StrKey.isValidEd25519PublicKey(normalizedOwner)) {
+    return {
+      verified: false,
+      matchedRuleId: null,
+      reason:
+        "expectedOwnerPublicKey must be a valid Stellar Ed25519 public key (G...)",
+    };
+  }
+  const normalizedAccount = smartAccountId.trim();
+  if (!StrKey.isValidContract(normalizedAccount)) {
+    return {
+      verified: false,
+      matchedRuleId: null,
+      reason: "smartAccountId must be a valid Soroban contract address (C...)",
+    };
+  }
+
+  const saClient = new SmartAccountClient({
+    contractId: normalizedAccount,
+    networkPassphrase,
+    rpcUrl,
+  });
+
+  for (const ruleId of ADMIN_RULE_CANDIDATE_IDS) {
+    try {
+      const tx = await saClient.get_context_rule({ context_rule_id: ruleId });
+      const rule = tx.result;
+      if (!rule) continue;
+      if (matchDelegatedOwnerInRule(rule, normalizedOwner)) {
+        return {
+          verified: true,
+          matchedRuleId: ruleId,
+        };
+      }
+    } catch {
+      // Rule does not exist on-chain — probe next candidate
+    }
+  }
+
+  return {
+    verified: false,
+    matchedRuleId: null,
+    reason:
+      "Expected Freighter owner address is not registered as a Delegated admin signer on this Smart Account",
+  };
 }
 
 export interface VerifyPasskeySignerResult {

@@ -36,6 +36,8 @@ interface ReceiptView {
   checks: Array<{ label: string; value: string; tone: "ok" | "reject" | "review" }>;
   reasons: string[];
   txHash: string | null;
+  refundTxHash: string | null;
+  executionStatusLabel: string;
   createdAt: string;
 }
 
@@ -58,8 +60,57 @@ const SAMPLE_RECEIPT: ReceiptView = {
   ],
   reasons: ["All deterministic risk and policy checks passed before signing."],
   txHash: null,
+  refundTxHash: null,
+  executionStatusLabel: "No on-chain TX (sample)",
   createdAt: "2026-12-26T12:00:00.000Z",
 };
+
+function resolveExecutionStatus(
+  state: string,
+  txHash: string | null,
+  settlementStage: string | null | undefined,
+): { label: string; tone: "ok" | "reject" | "review" } {
+  if (settlementStage === "RECOVERY_REQUIRED") {
+    return {
+      label: "Recovery required (funds in transit — contact operator)",
+      tone: "reject",
+    };
+  }
+  if (settlementStage === "REFUND_CONFIRMED") {
+    return { label: "Refunded to Smart Account", tone: "review" };
+  }
+  if (settlementStage === "SUBMITTED_UNKNOWN") {
+    return {
+      label: "Submitted — awaiting finality confirmation",
+      tone: "review",
+    };
+  }
+  if (state === "TX_CONFIRMED") {
+    if (isLiveStellarTx(txHash)) {
+      return { label: "Settled on Stellar Testnet", tone: "ok" };
+    }
+    return {
+      label: "Simulated execution (no live funds moved)",
+      tone: "ok",
+    };
+  }
+  if (state === "TX_CANCELLED") {
+    return { label: "Cancelled", tone: "reject" };
+  }
+  if (state === "AWAITING_HUMAN_APPROVAL") {
+    return { label: "Paused for human approval", tone: "review" };
+  }
+  if (state === "REJECTED") {
+    return { label: "Blocked before signing", tone: "reject" };
+  }
+  if (state === "APPROVED") {
+    return { label: "Approved", tone: "ok" };
+  }
+  return {
+    label: state.replace(/_/g, " "),
+    tone: "reject",
+  };
+}
 
 function mapActivityToReceipt(
   id: string,
@@ -69,9 +120,24 @@ function mapActivityToReceipt(
   if (!bundle) return null;
   const { intent, quote, riskReport, policyVerdict, execution } = bundle;
 
+  const settlementStage = execution?.settlementStage ?? null;
+  const txHash = execution?.transactionHash ?? null;
+  const refundTxHash = execution?.refundTxHash ?? null;
+  const executionStatus = resolveExecutionStatus(
+    intent.state,
+    txHash,
+    settlementStage,
+  );
+
   const isApprove =
-    intent.state === "TX_CONFIRMED" || intent.state === "APPROVED";
-  const isHold = intent.state === "AWAITING_HUMAN_APPROVAL";
+    (intent.state === "TX_CONFIRMED" || intent.state === "APPROVED") &&
+    settlementStage !== "RECOVERY_REQUIRED" &&
+    settlementStage !== "SUBMITTED_UNKNOWN" &&
+    settlementStage !== "REFUND_CONFIRMED";
+  const isHold =
+    intent.state === "AWAITING_HUMAN_APPROVAL" ||
+    settlementStage === "SUBMITTED_UNKNOWN" ||
+    settlementStage === "REFUND_CONFIRMED";
   const tone: "ok" | "reject" | "review" = isApprove
     ? "ok"
     : isHold
@@ -82,7 +148,6 @@ function mapActivityToReceipt(
   const verdictReasons = (policyVerdict?.checks ?? [])
     .filter((c) => !c.passed)
     .map((c) => `[${c.ruleId}] ${c.reason}`);
-  const txHash = execution?.transactionHash ?? null;
 
   return {
     id: intent.id,
@@ -133,8 +198,8 @@ function mapActivityToReceipt(
       },
       {
         label: "05 On-Chain Guard",
-        value: txHash && isLiveStellarTx(txHash) ? "Confirmed on-chain" : isHold ? "Paused (SHA-256 digest)" : "Blocked before signing",
-        tone,
+        value: executionStatus.label,
+        tone: executionStatus.tone,
       },
     ],
     reasons:
@@ -142,6 +207,8 @@ function mapActivityToReceipt(
         ? verdictReasons
         : [policyVerdict?.reason ?? "Recorded deterministically by Previa."],
     txHash,
+    refundTxHash,
+    executionStatusLabel: executionStatus.label,
     createdAt: intent.createdAt,
   };
 }
@@ -320,18 +387,33 @@ export default function ReceiptPage() {
             </a>
 
             {receipt.txHash && isLiveStellarTx(receipt.txHash) ? (
-              <a
-                href={stellarTxUrl(receipt.txHash, receipt.network)}
-                target="_blank"
-                rel="noreferrer"
-                className="link-editorial inline-flex items-center gap-1 font-mono font-semibold text-[var(--ink)]"
-              >
-                TX {truncateAddress(receipt.txHash, 8, 6)}
-                <ExternalLink className="h-3 w-3" />
-              </a>
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href={stellarTxUrl(receipt.txHash, receipt.network)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="link-editorial inline-flex items-center gap-1 font-mono font-semibold text-[var(--ink)]"
+                >
+                  TX {truncateAddress(receipt.txHash, 8, 6)}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                {receipt.refundTxHash &&
+                  isLiveStellarTx(receipt.refundTxHash) &&
+                  receipt.refundTxHash !== receipt.txHash && (
+                    <a
+                      href={stellarTxUrl(receipt.refundTxHash, receipt.network)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="link-editorial inline-flex items-center gap-1 font-mono font-semibold text-[var(--ink)]"
+                    >
+                      Refund TX {truncateAddress(receipt.refundTxHash, 8, 6)}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+              </div>
             ) : (
               <span className="font-mono text-[var(--ink-faint)]">
-                {receipt.isSample ? "No on-chain TX (sample)" : "No funds moved"}
+                {receipt.executionStatusLabel}
               </span>
             )}
           </div>

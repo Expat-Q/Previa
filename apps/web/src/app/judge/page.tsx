@@ -93,6 +93,7 @@ export default function JudgePage() {
   const [liveUsdcBalanceStroops, setLiveUsdcBalanceStroops] = useState<
     string | null
   >(null);
+  const [telemetryLoading, setTelemetryLoading] = useState(true);
   const [gateBusy, setGateBusy] = useState<Partial<Record<GateCheckId, boolean>>>(
     {},
   );
@@ -120,6 +121,7 @@ export default function JudgePage() {
       } else if (slRes?.balanceStroops) {
         setLiveUsdcBalanceStroops(slRes.balanceStroops);
       }
+      setTelemetryLoading(false);
     });
     return () => {
       active = false;
@@ -208,8 +210,10 @@ export default function JudgePage() {
             For judges · Live Testnet checks
           </span>
           <h1 className="mt-4 text-3xl font-semibold leading-[1.08] tracking-[-0.035em] text-[var(--ink)] sm:text-5xl">
-            Six ways to break Previa.{" "}
-            <span className="text-[var(--accent-gold)]">All refused.</span>
+            Six unsafe attempts.{" "}
+            <span className="text-[var(--accent-gold)]">
+              None executed automatically.
+            </span>
           </h1>
           <p className="mt-3 text-[0.98rem] text-[var(--ink-dim)]">
             Run read-only gate checks and live Soroban{" "}
@@ -260,7 +264,9 @@ export default function JudgePage() {
               ? formatStroops(liveUsdcBalanceStroops, "USDC", 2)
               : sl
                 ? formatStroops(sl.balanceStroops, "USDC", 2)
-                : "105.00 USDC"}
+                : telemetryLoading
+                  ? "Loading…"
+                  : "Unavailable"}
           </div>
         </div>
 
@@ -271,7 +277,9 @@ export default function JudgePage() {
           <div className="tabular-nums mt-1.5 text-2xl font-semibold tracking-[-0.02em] text-[var(--ink)]">
             {sl
               ? formatStroops(sl.onChainLimitStroops, "USDC", 2)
-              : "100.00 USDC"}
+              : telemetryLoading
+                ? "Loading…"
+                : "Unavailable"}
           </div>
           <div className="mt-1 text-xs text-[var(--ink-dim)]">
             Remaining:{" "}
@@ -281,7 +289,9 @@ export default function JudgePage() {
                   "USDC",
                   2,
                 )
-              : "100.00 USDC"}
+              : telemetryLoading
+                ? "Loading…"
+                : "Unavailable"}
           </div>
         </div>
 

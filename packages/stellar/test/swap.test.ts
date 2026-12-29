@@ -301,7 +301,7 @@ describe("reconcileHorizonTransaction (mocked Horizon)", () => {
       { fetchFn: mockFetch },
     );
 
-    assert.equal(res.status, "SUCCESS");
+    assert.equal(res.status, "CONFIRMED");
     assert.equal(res.confirmed, true);
     assert.equal(res.ledgerSequence, 123456);
     assert.equal(res.feeCharged, "100");

@@ -33,6 +33,7 @@ import {
 } from "@evidencebudget/shared";
 import {
   checkAmbiguousPaymentWindow,
+  computeDeterministicPasskeySmartAccountId,
   createSmartAccountFacilitatorRouter,
   deployPasskeySmartAccount,
   executeVerifiedPayout,
@@ -49,6 +50,7 @@ import {
   prepareWithdrawFromSmartAccount,
   runOnChainEnforcementCheck,
   submitSignedSorobanXdr,
+  verifyFreighterOwnerOnChain,
   verifyPasskeySignerOnChain,
   type OnChainEnforcementTestType,
 } from "@evidencebudget/stellar";
@@ -59,7 +61,7 @@ import {
   runBenchmark,
 } from "@evidencebudget/benchmark";
 import { resolveLlmConfig } from "@evidencebudget/engine";
-import { EvidenceBudgetDB } from "./db.js";
+import { EvidenceBudgetDB, IdempotencyConflictError } from "./db.js";
 import { createProvidersRouter } from "./providersRouter.js";
 import {
   compareStrategiesOnScenario,
@@ -86,6 +88,7 @@ export interface ServerAppHandle {
   app: Express;
   db: EvidenceBudgetDB;
   testnetConfigured: boolean;
+  testnetConfig: TestnetRuntimeConfig | null;
   setServerBaseUrl: (url: string) => void;
 }
 
@@ -310,6 +313,43 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     return timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig));
   };
 
+  const isValidGAddress = (val: unknown): val is string =>
+    typeof val === "string" && /^G[A-Z2-7]{55}$/.test(val.trim());
+  const isValidCAddress = (val: unknown): val is string =>
+    typeof val === "string" && /^C[A-Z2-7]{55}$/.test(val.trim());
+
+  const resolveCanonicalScanAccount = (
+    data: { smartAccountId?: string | null; sourceAddress?: string | null },
+    runtimeTestnetConfig: TestnetRuntimeConfig | null,
+  ):
+    | {
+        ok: true;
+        canonicalAccount: string | undefined;
+        sourceSa: string | undefined;
+      }
+    | { ok: false; status: number; error: string } => {
+    const explicitSa =
+      typeof data.smartAccountId === "string" && data.smartAccountId.trim()
+        ? data.smartAccountId.trim()
+        : undefined;
+    const sourceSa = isValidCAddress(data.sourceAddress)
+      ? data.sourceAddress.trim()
+      : undefined;
+
+    if (explicitSa && sourceSa && explicitSa !== sourceSa) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Conflicting smartAccountId and C-address sourceAddress.",
+      };
+    }
+
+    const canonicalAccount =
+      explicitSa ?? sourceSa ?? runtimeTestnetConfig?.smartAccountId;
+
+    return { ok: true, canonicalAccount, sourceSa };
+  };
+
   const isPersonalSmartAccount = (
     smartAccountId?: string | null,
   ): boolean => {
@@ -450,6 +490,12 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     if (!origin || (!origin.startsWith("https://") && !origin.startsWith("http://"))) {
       return { ok: false, error: "Invalid WebAuthn origin." };
     }
+    let parsedOriginUrl: URL;
+    try {
+      parsedOriginUrl = new URL(origin);
+    } catch {
+      return { ok: false, error: "Invalid WebAuthn origin URL." };
+    }
     const envAllowedOrigins = process.env.WEBAUTHN_ALLOWED_ORIGINS?.trim()
       ? process.env.WEBAUTHN_ALLOWED_ORIGINS.split(",")
           .map((s) => s.trim())
@@ -474,11 +520,28 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     if (authDataBuf.length < 37) {
       return { ok: false, error: "authenticatorData is too short." };
     }
+    const expectedRpId =
+      process.env.WEBAUTHN_RP_ID?.trim() || parsedOriginUrl.hostname;
+    const expectedRpIdHash = createHash("sha256")
+      .update(expectedRpId, "utf8")
+      .digest();
+    if (!timingSafeEqual(authDataBuf.subarray(0, 32), expectedRpIdHash)) {
+      return {
+        ok: false,
+        error: `WebAuthn rpIdHash mismatch for RP ID "${expectedRpId}".`,
+      };
+    }
     const flags = authDataBuf[32];
     if ((flags & 0x01) === 0) {
       return {
         ok: false,
         error: "WebAuthn User Present (UP) flag is not set.",
+      };
+    }
+    if ((flags & 0x04) === 0) {
+      return {
+        ok: false,
+        error: "WebAuthn User Verified (UV) flag is not set.",
       };
     }
     const signCount = authDataBuf.readUInt32BE(33);
@@ -2044,16 +2107,44 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
       const resolvedMode: SessionMode | undefined =
         mode === "testnet" || mode === "simulated" ? mode : undefined;
 
-      const requestedAccount = parsed.data.smartAccountId?.trim();
-      if (requestedAccount && isPersonalSmartAccount(requestedAccount)) {
-        const auth = requireAccountOrOperatorAuth(req, res, requestedAccount);
-        if (!auth.ok) return;
+      const resolvedAccount = resolveCanonicalScanAccount(
+        parsed.data,
+        testnetConfig,
+      );
+      if (!resolvedAccount.ok) {
+        res
+          .status(resolvedAccount.status)
+          .json({ error: resolvedAccount.error });
+        return;
+      }
+      const { canonicalAccount, sourceSa } = resolvedAccount;
+
+      if (canonicalAccount && isValidCAddress(canonicalAccount)) {
+        if (isPersonalSmartAccount(canonicalAccount)) {
+          const auth = requireAccountOrOperatorAuth(req, res, canonicalAccount);
+          if (!auth.ok) return;
+        } else if (
+          canonicalAccount !== testnetConfig?.smartAccountId &&
+          (Boolean(testnetConfig?.smartAccountId) || resolvedMode === "testnet")
+        ) {
+          if (!hasValidOperatorKey(req)) {
+            res.status(403).json({
+              error:
+                "Unregistered Smart Account cannot be executed anonymously.",
+            });
+            return;
+          }
+        }
       }
 
       try {
         const result = await scanAndProcessTransaction(
           {
             ...parsed.data,
+            smartAccountId: canonicalAccount,
+            sourceAddress: sourceSa
+              ? canonicalAccount!
+              : parsed.data.sourceAddress,
             autoExecute:
               typeof autoExecute === "boolean" ? autoExecute : true,
             mode: resolvedMode,
@@ -2066,6 +2157,13 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         );
         res.status(201).json(result);
       } catch (err) {
+        if (err instanceof IdempotencyConflictError) {
+          res.status(409).json({
+            error: err.message,
+            reasonCode: "IDEMPOTENCY_CONFLICT",
+          });
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         res.status(400).json({ error: message });
       }
@@ -2152,6 +2250,23 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
 
       let resolvedReviewer = "demo-sandbox";
       if (existingRecord) {
+        const targetAccount = isValidCAddress(
+          existingRecord.intent.sourceAddress,
+        )
+          ? existingRecord.intent.sourceAddress.trim()
+          : undefined;
+        if (
+          targetAccount &&
+          !isPersonalSmartAccount(targetAccount) &&
+          Boolean(testnetConfig?.smartAccountId) &&
+          targetAccount !== testnetConfig?.smartAccountId &&
+          !hasValidOperatorKey(req)
+        ) {
+          res.status(403).json({
+            error: "Unregistered Smart Account cannot be executed anonymously.",
+          });
+          return;
+        }
         const auth = requireAccountOrOperatorAuth(
           req,
           res,
@@ -2226,6 +2341,10 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         error: "Invalid smartAccountId: must be a valid C... contract ID.",
       });
       return;
+    }
+    if (rawSmartAccountId && isPersonalSmartAccount(rawSmartAccountId)) {
+      const auth = requireAccountOrOperatorAuth(req, res, rawSmartAccountId);
+      if (!auth.ok) return;
     }
     const scopedId = rawSmartAccountId || undefined;
     const policy = db.getPolicyConfig(scopedId);
@@ -2378,11 +2497,6 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
   });
 
   // 25. User Smart Account endpoints (Freighter non-custodial deploy / rule / fund / limit / submit)
-  const isValidGAddress = (val: unknown): val is string =>
-    typeof val === "string" && /^G[A-Z2-7]{55}$/.test(val.trim());
-  const isValidCAddress = (val: unknown): val is string =>
-    typeof val === "string" && /^C[A-Z2-7]{55}$/.test(val.trim());
-
   const parseStroopsParam = (
     stroopsRaw: unknown,
     decimalRaw: unknown,
@@ -2713,7 +2827,23 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
           ownerPublicKey: body.ownerPublicKey.trim(),
           rpcUrl: resolvedRpcUrl,
         });
-        res.json(result);
+        const opId = `dop_${randomUUID().slice(0, 12)}`;
+        const expectedXdrHash = createHash("sha256")
+          .update(result.unsignedXdr, "utf8")
+          .digest("hex");
+        const nowUnix = Math.floor(Date.now() / 1000);
+        db.createDeployOperation({
+          opId,
+          ownerPublicKey: body.ownerPublicKey.trim(),
+          smartAccountId: result.smartAccountId,
+          kind: "deploy",
+          expectedXdrHash,
+          expiresAtUnix: nowUnix + 600,
+        });
+        res.json({
+          ...result,
+          deployOpId: opId,
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         res.status(502).json({
@@ -2800,9 +2930,23 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             STELLAR_TESTNET.USDC_SAC_CONTRACT_ID,
           rpcUrl: resolvedRpcUrl,
         });
+        const opId = `dop_${randomUUID().slice(0, 12)}`;
+        const expectedXdrHash = createHash("sha256")
+          .update(result.unsignedXdr, "utf8")
+          .digest("hex");
+        const nowUnix = Math.floor(Date.now() / 1000);
+        db.createDeployOperation({
+          opId,
+          ownerPublicKey: body.ownerPublicKey.trim(),
+          smartAccountId: body.smartAccountId.trim(),
+          kind: "attach_rule",
+          expectedXdrHash,
+          expiresAtUnix: nowUnix + 600,
+        });
         res.json({
           ...result,
           agentPublicKey: resolvedAgentPub,
+          deployOpId: opId,
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -2964,6 +3108,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         ownerPublicKey?: string;
         ruleAttached?: boolean;
         rpcUrl?: string;
+        deployOpId?: string;
       };
 
       if (typeof body.signedXdr !== "string" || !body.signedXdr.trim()) {
@@ -3012,6 +3157,9 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         ? body.ownerPublicKey!.trim()
         : null;
 
+      let hasExistingSession = false;
+      let ownershipVerified = false;
+
       if (cleanSmartAccountId && cleanOwnerPublicKey) {
         const existingAccount = db.getUserSmartAccount(cleanSmartAccountId);
         if (
@@ -3026,6 +3174,48 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
           });
           return;
         }
+
+        hasExistingSession = verifyAccountSessionToken(
+          req.header("x-account-session"),
+          cleanSmartAccountId,
+        );
+
+        if (!hasExistingSession) {
+          const txMatchesOwner = txSource === cleanOwnerPublicKey;
+          const consumedOp = txMatchesOwner
+            ? db.consumeDeployOperation({
+                opId:
+                  typeof body.deployOpId === "string"
+                    ? body.deployOpId
+                    : undefined,
+                smartAccountId: cleanSmartAccountId,
+                ownerPublicKey: cleanOwnerPublicKey,
+              })
+            : ({ ok: false } as const);
+
+          ownershipVerified = consumedOp.ok;
+          if (!ownershipVerified && txMatchesOwner) {
+            try {
+              const onChainOwner = await verifyFreighterOwnerOnChain(
+                resolvedRpcUrl,
+                cleanSmartAccountId,
+                cleanOwnerPublicKey,
+              );
+              ownershipVerified = onChainOwner.verified;
+            } catch {
+              ownershipVerified = false;
+            }
+          }
+
+          if (!ownershipVerified) {
+            res.status(403).json({
+              error:
+                "Signed transaction does not prove ownership of the claimed Smart Account.",
+            });
+            return;
+          }
+        }
+
         if (!existingAccount) {
           db.registerPendingUserSmartAccount({
             smartAccountId: cleanSmartAccountId,
@@ -3057,19 +3247,8 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
             });
         }
 
-        const hasExistingSession =
-          account !== null &&
-          verifyAccountSessionToken(
-            req.header("x-account-session"),
-            account.smartAccountId,
-          );
-        const txMatchesOwner =
-          account !== null &&
-          cleanOwnerPublicKey !== null &&
-          txSource === cleanOwnerPublicKey;
-
         const sessionToken =
-          account && (hasExistingSession || txMatchesOwner)
+          account && (hasExistingSession || ownershipVerified)
             ? issueAccountSessionToken(account.smartAccountId)
             : null;
 
@@ -3405,6 +3584,21 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         return;
       }
 
+      const expectedSmartAccountId = computeDeterministicPasskeySmartAccountId({
+        credentialIdBase64Url: canonicalCredId,
+        deployerPublicKey: Keypair.fromSecret(
+          testnetConfig.facilitatorSecret,
+        ).publicKey(),
+      });
+
+      db.registerPendingUserSmartAccount({
+        smartAccountId: expectedSmartAccountId,
+        authType: "passkey",
+        credentialId: canonicalCredId,
+        passkeyPublicKeyHex: cleanPubKeyHex,
+        agentPublicKey: resolvedAgentPub,
+      });
+
       let deployedSmartAccountId: string | null = null;
       try {
         const deployed = await deployPasskeySmartAccount({
@@ -3426,13 +3620,15 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         });
         deployedSmartAccountId = deployed.smartAccountId;
 
-        db.registerPendingUserSmartAccount({
-          smartAccountId: deployed.smartAccountId,
-          authType: "passkey",
-          credentialId: canonicalCredId,
-          passkeyPublicKeyHex: cleanPubKeyHex,
-          agentPublicKey: resolvedAgentPub,
-        });
+        if (deployed.smartAccountId !== expectedSmartAccountId) {
+          db.registerPendingUserSmartAccount({
+            smartAccountId: deployed.smartAccountId,
+            authType: "passkey",
+            credentialId: canonicalCredId,
+            passkeyPublicKeyHex: cleanPubKeyHex,
+            agentPublicKey: resolvedAgentPub,
+          });
+        }
 
         const account =
           db.finalizeUserSmartAccount({
@@ -3460,16 +3656,24 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (deployedSmartAccountId) {
+        if (!deployedSmartAccountId) {
+          try {
+            db.finalizeUserSmartAccount({
+              smartAccountId: expectedSmartAccountId,
+              deployStatus: "FAILED",
+            });
+          } catch {
+            // Preserve original deploy error
+          }
+        } else {
           console.error(
             `[EvidenceBudget Server] Passkey Smart Account ${deployedSmartAccountId} deployed on-chain but persistence failed: ${message}`,
           );
         }
         res.status(502).json({
           error: `Failed to deploy Passkey Smart Account: ${message}`,
-          ...(deployedSmartAccountId
-            ? { smartAccountId: deployedSmartAccountId, canRecover: true }
-            : {}),
+          smartAccountId: deployedSmartAccountId ?? expectedSmartAccountId,
+          canRecover: true,
         });
       }
     },
@@ -3692,6 +3896,7 @@ export function createApp(options: ServerAppOptions = {}): ServerAppHandle {
     app,
     db,
     testnetConfigured,
+    testnetConfig,
     setServerBaseUrl: (url: string) => {
       serverBaseUrl = url.replace(/\/$/, "");
     },

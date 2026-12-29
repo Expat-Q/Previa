@@ -129,27 +129,29 @@ export function AppHeader() {
   const assetSymbol = health?.mode.assetSymbol ?? "USDC";
 
   useEffect(() => {
+    setAssetBalanceDisplay(null);
     if (isMinimalHeader) return;
-    let active = true;
+    let cancelled = false;
     api
       .getBalances(smartAccountId)
       .then((res) => {
-        if (!active) return;
-        const match =
-          res.balances.find((b) => b.code === assetSymbol) ?? res.balances[0];
+        if (cancelled) return;
+        const match = res.balances.find((b) => b.code === assetSymbol);
         if (match) {
           const num = stroopsToNumber(match.balanceStroops);
           const formatted = Number.isInteger(num)
             ? String(num)
             : num.toFixed(num >= 10 ? 0 : 2);
           setAssetBalanceDisplay(formatted);
+        } else {
+          setAssetBalanceDisplay(null);
         }
       })
       .catch(() => {
-        // leave null when offline
+        if (!cancelled) setAssetBalanceDisplay(null);
       });
     return () => {
-      active = false;
+      cancelled = true;
     };
   }, [smartAccountId, assetSymbol, isMinimalHeader]);
 

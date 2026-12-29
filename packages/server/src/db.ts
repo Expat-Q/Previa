@@ -91,20 +91,31 @@ export interface SessionDetailRecord {
   timeline: TimelineEvent[];
 }
 
+export class IdempotencyConflictError extends Error {
+  public readonly code = "IDEMPOTENCY_CONFLICT" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "IdempotencyConflictError";
+  }
+}
+
 export type TransactionIntentWithMode = TransactionIntent & {
   mode?: SessionMode;
+  requestHash?: string | null;
 };
 
 export type ApprovalRequestWithDigest = ApprovalRequest & {
   approvalDigest?: string | null;
 };
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export type SmartAccountDeployStatus = "PENDING" | "CONFIRMED" | "FAILED";
 
 export type SettlementStage =
   | "AUTHORIZED"
+  | "SUBMITTED_UNKNOWN"
   | "FUNDING_PENDING"
   | "FUNDING_CONFIRMED"
   | "SWAP_PENDING"
@@ -118,9 +129,45 @@ export type SettlementStage =
 
 export type ExecutionReceiptWithSaga = ExecutionReceipt & {
   settlementStage?: SettlementStage | null;
+  fundingTxHash?: string | null;
+  swapTxHash?: string | null;
+  deliveryTxHash?: string | null;
   refundTxHash?: string | null;
   recoveryNotes?: string | null;
 };
+
+export interface DailyExecutedStroopsOptions {
+  mode?: SessionMode;
+  assetSacContractId?: string | null;
+  assetCode?: string | null;
+}
+
+export type DeployOperationKind = "deploy" | "attach_rule";
+
+export interface DeployOperationRecord {
+  opId: string;
+  ownerPublicKey: string;
+  smartAccountId: string;
+  kind: DeployOperationKind;
+  expectedXdrHash: string;
+  expiresAtUnix: number;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export type ConsumeDeployOperationResult =
+  | { ok: true; operation: DeployOperationRecord }
+  | {
+      ok: false;
+      reasonCode:
+        | "NOT_FOUND"
+        | "OWNER_MISMATCH"
+        | "ACCOUNT_MISMATCH"
+        | "XDR_HASH_MISMATCH"
+        | "ALREADY_USED"
+        | "EXPIRED";
+      reason: string;
+    };
 
 export const ALLOWED_TX_INTENT_TRANSITIONS: Readonly<
   Record<TxLifecycleState, readonly TxLifecycleState[]>
@@ -226,6 +273,13 @@ export type ResolveApprovalResult =
     }
   | {
       ok: false;
+      reasonCode: "ALREADY_RESOLVED_NEEDS_RESUME";
+      reason: string;
+      approval: ApprovalRequestWithDigest;
+      intent: TransactionIntentWithMode;
+    }
+  | {
+      ok: false;
       reasonCode: "NOT_FOUND" | "ALREADY_RESOLVED" | "EXPIRED";
       reason: string;
       approval?: ApprovalRequestWithDigest;
@@ -292,6 +346,17 @@ interface AuthChallengeRow {
   kind: string;
   subject: string;
   payload_json: string;
+  expires_at_unix: number;
+  used_at: string | null;
+  created_at: string;
+}
+
+interface DeployOperationRow {
+  op_id: string;
+  owner_public_key: string;
+  smart_account_id: string;
+  kind: string;
+  expected_xdr_hash: string;
   expires_at_unix: number;
   used_at: string | null;
   created_at: string;
@@ -474,6 +539,21 @@ function mapAuthChallengeRow(row: AuthChallengeRow): AuthChallengeRecord {
   };
 }
 
+function mapDeployOperationRow(
+  row: DeployOperationRow,
+): DeployOperationRecord {
+  return {
+    opId: row.op_id,
+    ownerPublicKey: row.owner_public_key,
+    smartAccountId: row.smart_account_id,
+    kind: row.kind === "attach_rule" ? "attach_rule" : "deploy",
+    expectedXdrHash: row.expected_xdr_hash,
+    expiresAtUnix: Number(row.expires_at_unix),
+    usedAt: row.used_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
 function mapQuoteRow(row: QuoteRow): EvidenceQuote {
   return {
     id: row.id,
@@ -592,6 +672,7 @@ interface TxIntentRow {
   state: string;
   mode?: string | null;
   idempotency_key: string;
+  request_hash?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -657,6 +738,9 @@ interface TxExecutionRow {
   executed_amount_stroops: string;
   error_message: string | null;
   settlement_stage?: string | null;
+  funding_tx_hash?: string | null;
+  swap_tx_hash?: string | null;
+  delivery_tx_hash?: string | null;
   refund_tx_hash?: string | null;
   recovery_notes?: string | null;
   created_at: string;
@@ -724,6 +808,7 @@ function mapTxIntentRow(row: TxIntentRow): TransactionIntentWithMode {
     state: row.state as TxLifecycleState,
     mode: (row.mode === "testnet" ? "testnet" : "simulated") as SessionMode,
     idempotencyKey: row.idempotency_key,
+    requestHash: row.request_hash ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -803,6 +888,9 @@ function mapTxExecutionRow(row: TxExecutionRow): ExecutionReceiptWithSaga {
     executedAmountStroops: row.executed_amount_stroops,
     errorMessage: row.error_message,
     settlementStage: (row.settlement_stage as SettlementStage | null) ?? null,
+    fundingTxHash: row.funding_tx_hash ?? null,
+    swapTxHash: row.swap_tx_hash ?? null,
+    deliveryTxHash: row.delivery_tx_hash ?? null,
     refundTxHash: row.refund_tx_hash ?? null,
     recoveryNotes: row.recovery_notes ?? null,
     createdAt: row.created_at,
@@ -905,6 +993,22 @@ export class EvidenceBudgetDB {
       try {
         this.applyMigrationV2();
         this.db.exec("PRAGMA user_version = 2;");
+        this.db.exec("COMMIT");
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          // already rolled back
+        }
+        throw err;
+      }
+    }
+
+    if (this.getSchemaVersion() < 3) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.applyMigrationV3();
+        this.db.exec("PRAGMA user_version = 3;");
         this.db.exec("COMMIT");
       } catch (err) {
         try {
@@ -1352,6 +1456,40 @@ export class EvidenceBudgetDB {
         `CREATE INDEX IF NOT EXISTS idx_tx_executions_status_created ON tx_executions (status, created_at DESC);`,
       );
     }
+  }
+
+  private applyMigrationV3(): void {
+    // 1. Account-scoped idempotency + request parameter hash on tx_intents (P1-01)
+    this.addColumnIfMissing("tx_intents", "request_hash", "TEXT");
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_tx_intents_source_idem
+        ON tx_intents (source_address, idempotency_key);
+    `);
+
+    // 2. Per-leg settlement transaction hashes on tx_executions (P0-04 / P0-05)
+    this.addColumnIfMissing("tx_executions", "funding_tx_hash", "TEXT");
+    this.addColumnIfMissing("tx_executions", "swap_tx_hash", "TEXT");
+    this.addColumnIfMissing("tx_executions", "delivery_tx_hash", "TEXT");
+
+    // 3. Server-tracked deploy / attach_rule operations (P0-03)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS deploy_operations (
+        op_id TEXT PRIMARY KEY,
+        owner_public_key TEXT NOT NULL,
+        smart_account_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        expected_xdr_hash TEXT NOT NULL,
+        expires_at_unix INTEGER NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_deploy_operations_account
+        ON deploy_operations (smart_account_id, owner_public_key, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_deploy_operations_expires
+        ON deploy_operations (expires_at_unix);
+    `);
   }
 
   public createSession(session: ResearchSession): ResearchSession {
@@ -2292,7 +2430,9 @@ export class EvidenceBudgetDB {
 
   public createTxIntent(
     intent: TransactionIntentWithMode,
+    requestHash?: string,
   ): TransactionIntentWithMode {
+    const effectiveRequestHash = requestHash ?? intent.requestHash ?? null;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const existing = this.db
@@ -2300,6 +2440,22 @@ export class EvidenceBudgetDB {
         .get(intent.idempotencyKey) as unknown as TxIntentRow | undefined;
 
       if (existing) {
+        if (existing.source_address !== intent.sourceAddress) {
+          this.db.exec("ROLLBACK");
+          throw new IdempotencyConflictError(
+            "Idempotency key is already bound to a different account.",
+          );
+        }
+        if (
+          effectiveRequestHash &&
+          existing.request_hash &&
+          existing.request_hash !== effectiveRequestHash
+        ) {
+          this.db.exec("ROLLBACK");
+          throw new IdempotencyConflictError(
+            "Idempotency key reused with conflicting transaction parameters.",
+          );
+        }
         this.db.exec("COMMIT");
         return mapTxIntentRow(existing);
       }
@@ -2310,8 +2466,9 @@ export class EvidenceBudgetDB {
           `INSERT INTO tx_intents (
             id, action_type, network, source_address, destination_address,
             source_asset_json, destination_asset_json, amount_stroops,
-            max_slippage_bps, memo, state, mode, idempotency_key, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            max_slippage_bps, memo, state, mode, idempotency_key, request_hash,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           intent.id,
@@ -2329,12 +2486,13 @@ export class EvidenceBudgetDB {
           intent.state,
           mode,
           intent.idempotencyKey,
+          effectiveRequestHash,
           intent.createdAt,
           intent.updatedAt,
         );
 
       this.db.exec("COMMIT");
-      return { ...intent, mode };
+      return { ...intent, mode, requestHash: effectiveRequestHash };
     } catch (err) {
       try {
         this.db.exec("ROLLBACK");
@@ -2576,6 +2734,37 @@ export class EvidenceBudgetDB {
       }
 
       if (approvalRow.status !== "PENDING") {
+        if (
+          approvalRow.status === "APPROVED" &&
+          params.decision === "APPROVED"
+        ) {
+          const existingExec = this.db
+            .prepare(
+              `SELECT id FROM tx_executions WHERE intent_id = ? LIMIT 1`,
+            )
+            .get(approvalRow.intent_id) as { id?: string } | undefined;
+
+          if (!existingExec) {
+            const intentRow = this.db
+              .prepare(`SELECT * FROM tx_intents WHERE id = ?`)
+              .get(approvalRow.intent_id) as unknown as
+              | TxIntentRow
+              | undefined;
+
+            if (intentRow) {
+              this.db.exec("ROLLBACK");
+              return {
+                ok: false,
+                reasonCode: "ALREADY_RESOLVED_NEEDS_RESUME",
+                reason:
+                  "Approval was granted but execution was interrupted before receipt creation.",
+                approval: mapTxApprovalRow(approvalRow),
+                intent: mapTxIntentRow(intentRow),
+              };
+            }
+          }
+        }
+
         this.db.exec("ROLLBACK");
         return {
           ok: false,
@@ -2664,8 +2853,9 @@ export class EvidenceBudgetDB {
         `INSERT INTO tx_executions (
           id, intent_id, status, transaction_hash, ledger_sequence,
           fee_charged_stroops, executed_amount_stroops, error_message,
-          settlement_stage, refund_tx_hash, recovery_notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          settlement_stage, funding_tx_hash, swap_tx_hash, delivery_tx_hash,
+          refund_tx_hash, recovery_notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           intent_id = excluded.intent_id,
           status = excluded.status,
@@ -2675,6 +2865,9 @@ export class EvidenceBudgetDB {
           executed_amount_stroops = excluded.executed_amount_stroops,
           error_message = excluded.error_message,
           settlement_stage = COALESCE(excluded.settlement_stage, tx_executions.settlement_stage),
+          funding_tx_hash = COALESCE(excluded.funding_tx_hash, tx_executions.funding_tx_hash),
+          swap_tx_hash = COALESCE(excluded.swap_tx_hash, tx_executions.swap_tx_hash),
+          delivery_tx_hash = COALESCE(excluded.delivery_tx_hash, tx_executions.delivery_tx_hash),
           refund_tx_hash = COALESCE(excluded.refund_tx_hash, tx_executions.refund_tx_hash),
           recovery_notes = COALESCE(excluded.recovery_notes, tx_executions.recovery_notes)`,
       )
@@ -2688,6 +2881,9 @@ export class EvidenceBudgetDB {
         receipt.executedAmountStroops,
         receipt.errorMessage,
         receipt.settlementStage ?? null,
+        receipt.fundingTxHash ?? null,
+        receipt.swapTxHash ?? null,
+        receipt.deliveryTxHash ?? null,
         receipt.refundTxHash ?? null,
         receipt.recoveryNotes ?? null,
         receipt.createdAt,
@@ -2714,6 +2910,9 @@ export class EvidenceBudgetDB {
       transactionHash?: string | null;
       ledgerSequence?: number | null;
       feeChargedStroops?: string | null;
+      fundingTxHash?: string | null;
+      swapTxHash?: string | null;
+      deliveryTxHash?: string | null;
       refundTxHash?: string | null;
       recoveryNotes?: string | null;
       errorMessage?: string | null;
@@ -2743,6 +2942,18 @@ export class EvidenceBudgetDB {
         patch.feeChargedStroops !== undefined
           ? patch.feeChargedStroops
           : existing.fee_charged_stroops;
+      const nextFundingHash =
+        patch.fundingTxHash !== undefined
+          ? patch.fundingTxHash
+          : (existing.funding_tx_hash ?? null);
+      const nextSwapHash =
+        patch.swapTxHash !== undefined
+          ? patch.swapTxHash
+          : (existing.swap_tx_hash ?? null);
+      const nextDeliveryHash =
+        patch.deliveryTxHash !== undefined
+          ? patch.deliveryTxHash
+          : (existing.delivery_tx_hash ?? null);
       const nextRefundHash =
         patch.refundTxHash !== undefined
           ? patch.refundTxHash
@@ -2764,6 +2975,9 @@ export class EvidenceBudgetDB {
                ledger_sequence = ?,
                fee_charged_stroops = ?,
                settlement_stage = ?,
+               funding_tx_hash = ?,
+               swap_tx_hash = ?,
+               delivery_tx_hash = ?,
                refund_tx_hash = ?,
                recovery_notes = ?,
                error_message = ?
@@ -2775,6 +2989,9 @@ export class EvidenceBudgetDB {
           nextLedger,
           nextFee,
           stage,
+          nextFundingHash,
+          nextSwapHash,
+          nextDeliveryHash,
           nextRefundHash,
           nextRecoveryNotes,
           nextError,
@@ -2813,6 +3030,7 @@ export class EvidenceBudgetDB {
                    e.status = 'SUBMITTED'
                    OR e.settlement_stage IN (
                      'AUTHORIZED',
+                     'SUBMITTED_UNKNOWN',
                      'FUNDING_PENDING',
                      'FUNDING_CONFIRMED',
                      'SWAP_PENDING',
@@ -2831,6 +3049,7 @@ export class EvidenceBudgetDB {
                WHERE status = 'SUBMITTED'
                   OR settlement_stage IN (
                     'AUTHORIZED',
+                    'SUBMITTED_UNKNOWN',
                     'FUNDING_PENDING',
                     'FUNDING_CONFIRMED',
                     'SWAP_PENDING',
@@ -3017,6 +3236,7 @@ export class EvidenceBudgetDB {
            i.state AS i_state,
            i.mode AS i_mode,
            i.idempotency_key AS i_idempotency_key,
+           i.request_hash AS i_request_hash,
            i.created_at AS i_created_at,
            i.updated_at AS i_updated_at
          FROM tx_approvals a
@@ -3055,6 +3275,7 @@ export class EvidenceBudgetDB {
         state: r.i_state as string,
         mode: (r.i_mode as string | null) ?? null,
         idempotency_key: r.i_idempotency_key as string,
+        request_hash: (r.i_request_hash as string | null) ?? null,
         created_at: r.i_created_at as string,
         updated_at: r.i_updated_at as string,
       }),
@@ -3152,27 +3373,43 @@ export class EvidenceBudgetDB {
   public getDailyExecutedStroops(
     sinceIso: string,
     smartAccountId?: string,
+    options?: DailyExecutedStroopsOptions,
   ): string {
     const cleanAccount = smartAccountId?.trim();
-    const rows = (
-      cleanAccount
-        ? this.db
-            .prepare(
-              `SELECT e.executed_amount_stroops
-               FROM tx_executions e
-               JOIN tx_intents i ON i.id = e.intent_id
-               WHERE e.status IN ('SUBMITTED', 'CONFIRMED')
-                 AND e.created_at >= ?
-                 AND i.source_address = ?`,
-            )
-            .all(sinceIso, cleanAccount)
-        : this.db
-            .prepare(
-              `SELECT executed_amount_stroops FROM tx_executions
-               WHERE status IN ('SUBMITTED', 'CONFIRMED') AND created_at >= ?`,
-            )
-            .all(sinceIso)
-    ) as Array<{ executed_amount_stroops: string }>;
+    const conditions: string[] = [
+      "e.status IN ('SUBMITTED', 'CONFIRMED')",
+      "e.created_at >= ?",
+    ];
+    const args: string[] = [sinceIso];
+
+    if (cleanAccount) {
+      conditions.push("i.source_address = ?");
+      args.push(cleanAccount);
+    }
+    if (options?.mode) {
+      conditions.push("i.mode = ?");
+      args.push(options.mode);
+    }
+    const cleanSac = options?.assetSacContractId?.trim();
+    const cleanCode = options?.assetCode?.trim();
+    if (cleanSac) {
+      conditions.push(
+        "json_extract(i.source_asset_json, '$.sacContractId') = ?",
+      );
+      args.push(cleanSac);
+    } else if (cleanCode) {
+      conditions.push("json_extract(i.source_asset_json, '$.code') = ?");
+      args.push(cleanCode);
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT e.executed_amount_stroops
+         FROM tx_executions e
+         JOIN tx_intents i ON i.id = e.intent_id
+         WHERE ${conditions.join(" AND ")}`,
+      )
+      .all(...args) as Array<{ executed_amount_stroops: string }>;
 
     let total = 0n;
     for (const r of rows) {
@@ -3191,6 +3428,9 @@ export class EvidenceBudgetDB {
     dailyCapStroops: string;
     sinceIso: string;
     smartAccountId?: string;
+    mode?: SessionMode;
+    assetSacContractId?: string | null;
+    assetCode?: string | null;
     onChainSpentStroops?: string;
     nowIso?: string;
   }):
@@ -3200,28 +3440,43 @@ export class EvidenceBudgetDB {
     const amount = BigInt(params.amountStroops);
     const cap = BigInt(params.dailyCapStroops);
     const cleanAccount = params.smartAccountId?.trim();
+    const cleanSac = params.assetSacContractId?.trim();
+    const cleanCode = params.assetCode?.trim();
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const rows = (
-        cleanAccount
-          ? this.db
-              .prepare(
-                `SELECT e.executed_amount_stroops
-                 FROM tx_executions e
-                 JOIN tx_intents i ON i.id = e.intent_id
-                 WHERE e.status IN ('SUBMITTED', 'CONFIRMED')
-                   AND e.created_at >= ?
-                   AND i.source_address = ?`,
-              )
-              .all(params.sinceIso, cleanAccount)
-          : this.db
-              .prepare(
-                `SELECT executed_amount_stroops FROM tx_executions
-                 WHERE status IN ('SUBMITTED', 'CONFIRMED') AND created_at >= ?`,
-              )
-              .all(params.sinceIso)
-      ) as Array<{ executed_amount_stroops: string }>;
+      const conditions: string[] = [
+        "e.status IN ('SUBMITTED', 'CONFIRMED')",
+        "e.created_at >= ?",
+      ];
+      const args: string[] = [params.sinceIso];
+
+      if (cleanAccount) {
+        conditions.push("i.source_address = ?");
+        args.push(cleanAccount);
+      }
+      if (params.mode) {
+        conditions.push("i.mode = ?");
+        args.push(params.mode);
+      }
+      if (cleanSac) {
+        conditions.push(
+          "json_extract(i.source_asset_json, '$.sacContractId') = ?",
+        );
+        args.push(cleanSac);
+      } else if (cleanCode) {
+        conditions.push("json_extract(i.source_asset_json, '$.code') = ?");
+        args.push(cleanCode);
+      }
+
+      const rows = this.db
+        .prepare(
+          `SELECT e.executed_amount_stroops
+           FROM tx_executions e
+           JOIN tx_intents i ON i.id = e.intent_id
+           WHERE ${conditions.join(" AND ")}`,
+        )
+        .all(...args) as Array<{ executed_amount_stroops: string }>;
 
       let dbSpent = 0n;
       for (const r of rows) {
@@ -3265,8 +3520,9 @@ export class EvidenceBudgetDB {
 
   /**
    * Guarded release of a daily-spend reservation in `tx_executions`.
-   * NEVER releases daily spend if funds already moved on-chain (`FUNDING_CONFIRMED`
-   * or later) or if the execution is already `CONFIRMED` / `FAILED` / `CANCELLED`.
+   * NEVER releases daily spend if submission outcome is unknown (`SUBMITTED_UNKNOWN`),
+   * if funds already moved on-chain (`FUNDING_CONFIRMED` or later), or if the execution
+   * is already `CONFIRMED` / `FAILED` / `CANCELLED`.
    */
   public releaseFailedExecution(
     executionId: string,
@@ -3854,6 +4110,189 @@ export class EvidenceBudgetDB {
       .prepare(`DELETE FROM auth_challenges WHERE expires_at_unix <= ?`)
       .run(nowUnix);
     return Number(res.changes ?? 0);
+  }
+
+  /**
+   * Create a server-tracked deploy or attach_rule operation bound to an owner,
+   * smart account, and expected unsigned/prepared transaction XDR hash (P0-03).
+   */
+  public createDeployOperation(params: {
+    opId: string;
+    ownerPublicKey: string;
+    smartAccountId: string;
+    kind: DeployOperationKind;
+    expectedXdrHash: string;
+    expiresAtUnix: number;
+    createdAt?: string;
+  }): DeployOperationRecord {
+    const createdAt = params.createdAt ?? new Date().toISOString();
+    const ownerPublicKey = params.ownerPublicKey.trim();
+    const smartAccountId = params.smartAccountId.trim();
+    this.db
+      .prepare(
+        `INSERT INTO deploy_operations (
+          op_id, owner_public_key, smart_account_id, kind,
+          expected_xdr_hash, expires_at_unix, used_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(
+        params.opId,
+        ownerPublicKey,
+        smartAccountId,
+        params.kind,
+        params.expectedXdrHash,
+        params.expiresAtUnix,
+        createdAt,
+      );
+
+    return {
+      opId: params.opId,
+      ownerPublicKey,
+      smartAccountId,
+      kind: params.kind,
+      expectedXdrHash: params.expectedXdrHash,
+      expiresAtUnix: params.expiresAtUnix,
+      usedAt: null,
+      createdAt,
+    };
+  }
+
+  /**
+   * Atomically verify and consume a server-tracked deploy / attach_rule operation
+   * inside `BEGIN IMMEDIATE`. Rejects missing, mismatched owner/account/XDR hash,
+   * already-used, or expired operations.
+   */
+  public consumeDeployOperation(params: {
+    opId?: string;
+    smartAccountId: string;
+    ownerPublicKey: string;
+    xdrHash?: string;
+    nowUnixSec?: number;
+  }): ConsumeDeployOperationResult {
+    const nowUnix = params.nowUnixSec ?? Math.floor(Date.now() / 1000);
+    const usedAt = new Date(nowUnix * 1000).toISOString();
+    const cleanOpId = params.opId?.trim();
+    const cleanAccount = params.smartAccountId.trim();
+    const cleanOwner = params.ownerPublicKey.trim();
+    const cleanXdrHash = params.xdrHash?.trim();
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      let row: DeployOperationRow | undefined;
+      if (cleanOpId) {
+        row = this.db
+          .prepare(`SELECT * FROM deploy_operations WHERE op_id = ?`)
+          .get(cleanOpId) as unknown as DeployOperationRow | undefined;
+      } else if (cleanXdrHash) {
+        row = this.db
+          .prepare(
+            `SELECT * FROM deploy_operations
+             WHERE smart_account_id = ? AND owner_public_key = ? AND expected_xdr_hash = ?
+             ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(cleanAccount, cleanOwner, cleanXdrHash) as unknown as
+          | DeployOperationRow
+          | undefined;
+      } else {
+        row = this.db
+          .prepare(
+            `SELECT * FROM deploy_operations
+             WHERE smart_account_id = ? AND owner_public_key = ?
+             ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(cleanAccount, cleanOwner) as unknown as
+          | DeployOperationRow
+          | undefined;
+      }
+
+      if (!row) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "NOT_FOUND",
+          reason: "Deploy operation not found.",
+        };
+      }
+
+      if (row.owner_public_key !== cleanOwner) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "OWNER_MISMATCH",
+          reason: "Deploy operation is bound to a different owner public key.",
+        };
+      }
+
+      if (row.smart_account_id !== cleanAccount) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "ACCOUNT_MISMATCH",
+          reason: "Deploy operation is bound to a different smart account.",
+        };
+      }
+
+      if (cleanXdrHash && row.expected_xdr_hash !== cleanXdrHash) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "XDR_HASH_MISMATCH",
+          reason:
+            "Submitted transaction XDR hash does not match server-prepared deploy operation.",
+        };
+      }
+
+      if (row.used_at !== null) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "ALREADY_USED",
+          reason: "Deploy operation has already been consumed.",
+        };
+      }
+
+      if (Number(row.expires_at_unix) <= nowUnix) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "EXPIRED",
+          reason: "Deploy operation has expired.",
+        };
+      }
+
+      const res = this.db
+        .prepare(
+          `UPDATE deploy_operations
+           SET used_at = ?
+           WHERE op_id = ? AND used_at IS NULL AND expires_at_unix > ?`,
+        )
+        .run(usedAt, row.op_id, nowUnix);
+
+      if (Number(res.changes ?? 0) !== 1) {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reasonCode: "ALREADY_USED",
+          reason: "Deploy operation could not be consumed atomically.",
+        };
+      }
+
+      this.db.exec("COMMIT");
+      return {
+        ok: true,
+        operation: {
+          ...mapDeployOperationRow(row),
+          usedAt,
+        },
+      };
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
   }
 
   public checkReadiness(): ReadinessCheckResult {

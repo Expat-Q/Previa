@@ -301,9 +301,15 @@ export interface HorizonPathPaymentObservation {
   path: Array<{ code: string; issuer?: string }>;
 }
 
+export type HorizonReconciliationStatus =
+  | "CONFIRMED"
+  | "FAILED"
+  | "NOT_FOUND"
+  | "UNAVAILABLE";
+
 export interface HorizonReconciliationResult {
   txHash: string;
-  status: "SUCCESS" | "FAILED" | "NOT_FOUND";
+  status: HorizonReconciliationStatus;
   confirmed: boolean;
   successful: boolean;
   ledgerSequence: number | null;
@@ -312,6 +318,14 @@ export interface HorizonReconciliationResult {
   operationCount: number;
   pathPayments: HorizonPathPaymentObservation[];
   mismatchReason?: string;
+}
+
+export interface ReconcileHorizonOptions {
+  fetchFn?: typeof fetch;
+  /** Maximum number of attempts on 404 / 5xx / network errors. Default: 4. */
+  maxAttempts?: number;
+  /** Delay between retry attempts in milliseconds. Default: 500. */
+  retryDelayMs?: number;
 }
 
 interface HorizonOperationRecord {
@@ -345,51 +359,137 @@ function formatHorizonAsset(
   return assetIssuer ? `${assetCode}:${assetIssuer}` : assetCode;
 }
 
+async function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function emptyHorizonResult(
+  txHash: string,
+  status: "NOT_FOUND" | "UNAVAILABLE",
+  mismatchReason: string,
+): HorizonReconciliationResult {
+  return {
+    txHash,
+    status,
+    confirmed: false,
+    successful: false,
+    ledgerSequence: null,
+    feeCharged: null,
+    sourceAccount: null,
+    operationCount: 0,
+    pathPayments: [],
+    mismatchReason,
+  };
+}
+
 /**
  * Reconcile a Classic Stellar transaction (e.g. `pathPaymentStrictSend` SDEX swap)
  * against Horizon `/transactions/{txHash}` and `/transactions/{txHash}/operations`.
+ *
+ * Retries transient Horizon indexing lag (`404`) and server/network errors (`5xx`, `429`,
+ * timeouts/network failures) up to `maxAttempts` times (default `4` with `500ms` delay).
+ *
+ * Explicitly distinguishes:
+ * - `"CONFIRMED"` (`confirmed: true`): HTTP 200 and `successful === true`
+ * - `"FAILED"` (`confirmed: false`): HTTP 200 and `successful === false` (definitive on-chain failure)
+ * - `"NOT_FOUND"` (`confirmed: false`): HTTP 404 after all attempts (unindexed or never landed)
+ * - `"UNAVAILABLE"` (`confirmed: false`): network/timeout/5xx error after all attempts (ambiguous — never auto-refund)
  */
 export async function reconcileHorizonTransaction(
   txHash: string,
   horizonUrl: string = STELLAR_TESTNET.HORIZON_URL,
-  options: { fetchFn?: typeof fetch } = {},
+  options: ReconcileHorizonOptions = {},
 ): Promise<HorizonReconciliationResult> {
   const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 4));
+  const retryDelayMs = Math.max(0, Math.floor(options.retryDelayMs ?? 500));
   const base = horizonUrl.replace(/\/+$/, "");
-  const txRes = await fetchFn(
-    `${base}/transactions/${encodeURIComponent(txHash)}`,
-    { headers: { Accept: "application/json" } },
-  );
+  const txUrl = `${base}/transactions/${encodeURIComponent(txHash)}`;
 
-  if (txRes.status === 404) {
-    return {
-      txHash,
-      status: "NOT_FOUND",
-      confirmed: false,
-      successful: false,
-      ledgerSequence: null,
-      feeCharged: null,
-      sourceAccount: null,
-      operationCount: 0,
-      pathPayments: [],
-      mismatchReason: "Transaction not found on Horizon",
-    };
-  }
-
-  if (!txRes.ok) {
-    const body = await txRes.text().catch(() => "");
-    throw new Error(
-      `Horizon /transactions/${txHash} failed (${txRes.status}): ${body}`,
-    );
-  }
-
-  const txJson = (await txRes.json()) as {
+  let txJson: {
     successful?: boolean;
     ledger?: number;
     fee_charged?: string;
     source_account?: string;
     operation_count?: number;
-  };
+  } | null = null;
+  let lastOutcome: "NOT_FOUND" | "UNAVAILABLE" = "UNAVAILABLE";
+  let lastReason = "Horizon transaction reconciliation failed";
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let txRes: Response;
+    try {
+      txRes = await fetchFn(txUrl, {
+        headers: { Accept: "application/json" },
+      });
+    } catch (err) {
+      lastOutcome = "UNAVAILABLE";
+      lastReason = `Horizon /transactions/${txHash} network error: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      if (attempt < maxAttempts) {
+        await sleepMs(retryDelayMs);
+        continue;
+      }
+      return emptyHorizonResult(txHash, "UNAVAILABLE", lastReason);
+    }
+
+    if (txRes.status === 404) {
+      lastOutcome = "NOT_FOUND";
+      lastReason = "Transaction not found on Horizon";
+      if (attempt < maxAttempts) {
+        await sleepMs(retryDelayMs);
+        continue;
+      }
+      return emptyHorizonResult(txHash, "NOT_FOUND", lastReason);
+    }
+
+    if (txRes.status >= 500 || txRes.status === 429) {
+      const body = await txRes.text().catch(() => "");
+      lastOutcome = "UNAVAILABLE";
+      lastReason = `Horizon /transactions/${txHash} transient error (${txRes.status}): ${body}`;
+      if (attempt < maxAttempts) {
+        await sleepMs(retryDelayMs);
+        continue;
+      }
+      return emptyHorizonResult(txHash, "UNAVAILABLE", lastReason);
+    }
+
+    if (!txRes.ok) {
+      const body = await txRes.text().catch(() => "");
+      return emptyHorizonResult(
+        txHash,
+        "UNAVAILABLE",
+        `Horizon /transactions/${txHash} failed (${txRes.status}): ${body}`,
+      );
+    }
+
+    try {
+      txJson = (await txRes.json()) as {
+        successful?: boolean;
+        ledger?: number;
+        fee_charged?: string;
+        source_account?: string;
+        operation_count?: number;
+      };
+      break;
+    } catch (err) {
+      lastOutcome = "UNAVAILABLE";
+      lastReason = `Horizon /transactions/${txHash} invalid JSON response: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      if (attempt < maxAttempts) {
+        await sleepMs(retryDelayMs);
+        continue;
+      }
+      return emptyHorizonResult(txHash, "UNAVAILABLE", lastReason);
+    }
+  }
+
+  if (!txJson) {
+    return emptyHorizonResult(txHash, lastOutcome, lastReason);
+  }
 
   const successful = Boolean(txJson.successful);
   const ledgerSequence =
@@ -416,24 +516,48 @@ export async function reconcileHorizonTransaction(
     };
   }
 
-  const opsRes = await fetchFn(
-    `${base}/transactions/${encodeURIComponent(txHash)}/operations?limit=100`,
-    { headers: { Accept: "application/json" } },
-  );
+  // Transaction is definitively confirmed on-chain (`successful === true`).
+  // Fetch its operations (with retries on transient failures) to extract path_payment_strict_send details.
+  const opsUrl = `${base}/transactions/${encodeURIComponent(txHash)}/operations?limit=100`;
+  let records: HorizonOperationRecord[] = [];
+  let opsFetchError: string | undefined;
 
-  if (!opsRes.ok) {
-    const body = await opsRes.text().catch(() => "");
-    throw new Error(
-      `Horizon /transactions/${txHash}/operations failed (${opsRes.status}): ${body}`,
-    );
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const opsRes = await fetchFn(opsUrl, {
+        headers: { Accept: "application/json" },
+      });
+      if (opsRes.ok) {
+        const opsJson = (await opsRes.json()) as {
+          _embedded?: { records?: HorizonOperationRecord[] };
+        };
+        records = Array.isArray(opsJson._embedded?.records)
+          ? opsJson._embedded.records
+          : [];
+        opsFetchError = undefined;
+        break;
+      }
+      const body = await opsRes.text().catch(() => "");
+      opsFetchError = `Horizon /transactions/${txHash}/operations failed (${opsRes.status}): ${body}`;
+      if (
+        (opsRes.status === 404 || opsRes.status === 429 || opsRes.status >= 500) &&
+        attempt < maxAttempts
+      ) {
+        await sleepMs(retryDelayMs);
+        continue;
+      }
+      break;
+    } catch (err) {
+      opsFetchError = `Horizon /transactions/${txHash}/operations network error: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+      if (attempt < maxAttempts) {
+        await sleepMs(retryDelayMs);
+        continue;
+      }
+      break;
+    }
   }
-
-  const opsJson = (await opsRes.json()) as {
-    _embedded?: { records?: HorizonOperationRecord[] };
-  };
-  const records = Array.isArray(opsJson._embedded?.records)
-    ? opsJson._embedded.records
-    : [];
 
   const pathPayments: HorizonPathPaymentObservation[] = [];
   for (const op of records) {
@@ -472,7 +596,7 @@ export async function reconcileHorizonTransaction(
 
   return {
     txHash,
-    status: "SUCCESS",
+    status: "CONFIRMED",
     confirmed: true,
     successful: true,
     ledgerSequence,
@@ -481,8 +605,9 @@ export async function reconcileHorizonTransaction(
     operationCount: operationCount || records.length,
     pathPayments,
     mismatchReason:
-      pathPayments.length === 0
+      opsFetchError ??
+      (pathPayments.length === 0
         ? "Transaction succeeded on Horizon but contained no path_payment_strict_send operations"
-        : undefined,
+        : undefined),
   };
 }

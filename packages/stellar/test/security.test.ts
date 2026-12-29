@@ -6,9 +6,13 @@ import { STELLAR_TESTNET } from "@evidencebudget/shared";
 import {
   ALLOWED_AUTH_EVENT_TOPIC_SYMBOLS,
   CANONICAL_ASSETS,
+  STELLAR_TESTNET_HORIZON_URL,
+  computeDeterministicPasskeySmartAccountId,
   derivePasskeyDeploySalt,
   isAllowedAuthDiagnosticEvent,
+  matchDelegatedOwnerInRule,
   matchPasskeyPublicKeyInRule,
+  reconcileHorizonTransaction,
   resolveAllowedAuthContracts,
   resolveSwapAsset,
   startSmartAccountFacilitatorServer,
@@ -327,5 +331,237 @@ describe("SEC-12: Facilitator HTTP /verify & /settle input validation and error 
     } else {
       assert.equal(settleErrRes.status, 200);
     }
+  });
+});
+
+describe("P0-04: reconcileHorizonTransaction explicit status distinction", () => {
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("returns CONFIRMED for HTTP 200 with successful=true", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/operations")) {
+        return jsonResponse({ _embedded: { records: [] } });
+      }
+      return jsonResponse({
+        successful: true,
+        ledger: 420001,
+        fee_charged: "100",
+        source_account: Keypair.random().publicKey(),
+        operation_count: 1,
+      });
+    };
+
+    const res = await reconcileHorizonTransaction(
+      "tx_confirmed_01",
+      STELLAR_TESTNET_HORIZON_URL,
+      { fetchFn: mockFetch, maxAttempts: 2, retryDelayMs: 5 },
+    );
+
+    assert.equal(res.status, "CONFIRMED");
+    assert.equal(res.confirmed, true);
+    assert.equal(res.successful, true);
+    assert.equal(res.ledgerSequence, 420001);
+  });
+
+  it("returns FAILED for HTTP 200 with successful=false without retrying", async () => {
+    let calls = 0;
+    const mockFetch: typeof fetch = async () => {
+      calls++;
+      return jsonResponse({
+        successful: false,
+        ledger: 420002,
+        fee_charged: "100",
+        source_account: Keypair.random().publicKey(),
+        operation_count: 1,
+      });
+    };
+
+    const res = await reconcileHorizonTransaction(
+      "tx_failed_02",
+      STELLAR_TESTNET_HORIZON_URL,
+      { fetchFn: mockFetch, maxAttempts: 2, retryDelayMs: 5 },
+    );
+
+    assert.equal(calls, 1);
+    assert.equal(res.status, "FAILED");
+    assert.equal(res.confirmed, false);
+    assert.equal(res.successful, false);
+    assert.equal(res.ledgerSequence, 420002);
+  });
+
+  it("returns NOT_FOUND after retries on persistent HTTP 404", async () => {
+    let calls = 0;
+    const mockFetch: typeof fetch = async () => {
+      calls++;
+      return jsonResponse({ status: 404, title: "Resource Missing" }, 404);
+    };
+
+    const res = await reconcileHorizonTransaction(
+      "tx_missing_03",
+      STELLAR_TESTNET_HORIZON_URL,
+      { fetchFn: mockFetch, maxAttempts: 2, retryDelayMs: 5 },
+    );
+
+    assert.equal(calls, 2);
+    assert.equal(res.status, "NOT_FOUND");
+    assert.equal(res.confirmed, false);
+    assert.equal(res.successful, false);
+  });
+
+  it("returns UNAVAILABLE after retries on HTTP 5xx or network error", async () => {
+    let calls5xx = 0;
+    const mock5xxFetch: typeof fetch = async () => {
+      calls5xx++;
+      return jsonResponse({ status: 503, title: "Service Unavailable" }, 503);
+    };
+
+    const res5xx = await reconcileHorizonTransaction(
+      "tx_5xx_04",
+      STELLAR_TESTNET_HORIZON_URL,
+      { fetchFn: mock5xxFetch, maxAttempts: 2, retryDelayMs: 5 },
+    );
+
+    assert.equal(calls5xx, 2);
+    assert.equal(res5xx.status, "UNAVAILABLE");
+    assert.equal(res5xx.confirmed, false);
+
+    let callsNet = 0;
+    const mockNetErrFetch: typeof fetch = async () => {
+      callsNet++;
+      throw new Error("ECONNRESET");
+    };
+
+    const resNet = await reconcileHorizonTransaction(
+      "tx_neterr_05",
+      STELLAR_TESTNET_HORIZON_URL,
+      { fetchFn: mockNetErrFetch, maxAttempts: 2, retryDelayMs: 5 },
+    );
+
+    assert.equal(callsNet, 2);
+    assert.equal(resNet.status, "UNAVAILABLE");
+    assert.equal(resNet.confirmed, false);
+  });
+});
+
+describe("P0-03: matchDelegatedOwnerInRule", () => {
+  const ownerPub = Keypair.random().publicKey();
+  const otherPub = Keypair.random().publicKey();
+
+  it("matches a Delegated signer on a Default (Admin) rule", () => {
+    const matched = matchDelegatedOwnerInRule(
+      {
+        context_type: { tag: "Default", values: undefined },
+        signers: [{ tag: "Delegated", values: [ownerPub] }],
+      },
+      `  ${ownerPub}  `,
+    );
+    assert.equal(matched, true);
+  });
+
+  it("rejects non-Default rules, wrong keys, or External signers", () => {
+    const nonDefault = matchDelegatedOwnerInRule(
+      {
+        context_type: {
+          tag: "CallContract",
+          values: [STELLAR_TESTNET.USDC_SAC_CONTRACT_ID],
+        },
+        signers: [{ tag: "Delegated", values: [ownerPub] }],
+      },
+      ownerPub,
+    );
+    assert.equal(nonDefault, false);
+
+    const wrongKey = matchDelegatedOwnerInRule(
+      {
+        context_type: { tag: "Default", values: undefined },
+        signers: [{ tag: "Delegated", values: [otherPub] }],
+      },
+      ownerPub,
+    );
+    assert.equal(wrongKey, false);
+
+    const externalSigner = matchDelegatedOwnerInRule(
+      {
+        context_type: { tag: "Default", values: undefined },
+        signers: [
+          {
+            tag: "External",
+            values: [
+              STELLAR_TESTNET.ED25519_VERIFIER_CONTRACT_ID,
+              Buffer.from(Keypair.fromPublicKey(ownerPub).rawPublicKey()),
+            ],
+          },
+        ],
+      },
+      ownerPub,
+    );
+    assert.equal(externalSigner, false);
+
+    const invalidKey = matchDelegatedOwnerInRule(
+      {
+        context_type: { tag: "Default", values: undefined },
+        signers: [{ tag: "Delegated", values: [ownerPub] }],
+      },
+      "NOT_A_G_KEY",
+    );
+    assert.equal(invalidKey, false);
+  });
+});
+
+describe("P1-04: computeDeterministicPasskeySmartAccountId", () => {
+  const deployerA = Keypair.random().publicKey();
+  const deployerB = Keypair.random().publicKey();
+
+  it("produces deterministic valid C... contract IDs for the same (credentialId, deployer)", () => {
+    const id1 = computeDeterministicPasskeySmartAccountId({
+      credentialIdBase64Url: "cred-deterministic-001",
+      deployerPublicKey: deployerA,
+    });
+    const id2 = computeDeterministicPasskeySmartAccountId({
+      credentialIdBase64Url: "cred-deterministic-001",
+      deployerPublicKey: deployerA,
+    });
+
+    assert.equal(id1, id2);
+    assert.equal(id1.startsWith("C"), true);
+    assert.equal(StrKey.isValidContract(id1), true);
+
+    const differentCred = computeDeterministicPasskeySmartAccountId({
+      credentialIdBase64Url: "cred-deterministic-002",
+      deployerPublicKey: deployerA,
+    });
+    const differentDeployer = computeDeterministicPasskeySmartAccountId({
+      credentialIdBase64Url: "cred-deterministic-001",
+      deployerPublicKey: deployerB,
+    });
+
+    assert.notEqual(id1, differentCred);
+    assert.notEqual(id1, differentDeployer);
+    assert.equal(StrKey.isValidContract(differentCred), true);
+    assert.equal(StrKey.isValidContract(differentDeployer), true);
+  });
+
+  it("rejects empty credentialId or deployerPublicKey", () => {
+    assert.throws(
+      () =>
+        computeDeterministicPasskeySmartAccountId({
+          credentialIdBase64Url: "   ",
+          deployerPublicKey: deployerA,
+        }),
+      /non-empty/,
+    );
+    assert.throws(
+      () =>
+        computeDeterministicPasskeySmartAccountId({
+          credentialIdBase64Url: "cred-ok",
+          deployerPublicKey: "   ",
+        }),
+      /non-empty/,
+    );
   });
 });

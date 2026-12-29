@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Asset, Keypair } from "@stellar/stellar-sdk";
 import { x402Client } from "@x402/core/client";
 import {
@@ -9,13 +9,16 @@ import {
 import { ExactStellarScheme as ExactStellarClientScheme } from "@x402/stellar";
 import {
   STELLAR_ASSETS,
+  STELLAR_TESTNET,
   decimalToStroops,
   isValidStellarCAddress,
+  type AddressRegistryStatus,
   type ApprovalRequest,
   type AssetRef,
   type EvidenceProvider,
   type EvidenceQuote,
   type PaymentRecord,
+  type PolicyConfig,
   type PolicyVerdict,
   type ResearchDecision,
   type ResearchSession,
@@ -1128,6 +1131,67 @@ export type DecideApprovalOutput =
       receipt?: ExecutionReceiptWithSaga | null;
     };
 
+const STELLAR_MAINNET_PASSPHRASE =
+  "Public Global Stellar Network ; September 2015";
+
+function getNetworkPassphrase(network: StellarNetwork): string {
+  return network === "mainnet"
+    ? STELLAR_MAINNET_PASSPHRASE
+    : STELLAR_TESTNET.NETWORK_PASSPHRASE;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  const entries = keys.map(
+    (k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`,
+  );
+  return `{${entries.join(",")}}`;
+}
+
+function computePolicyConfigVersion(policy: PolicyConfig): string {
+  return createHash("sha256")
+    .update(
+      canonicalJson({
+        dailyCapStroops: policy.dailyCapStroops,
+        perTxCapStroops: policy.perTxCapStroops,
+        humanApprovalThresholdStroops: policy.humanApprovalThresholdStroops,
+        maxSlippageBps: policy.maxSlippageBps,
+        blockClawbackAssets: policy.blockClawbackAssets,
+        requireVerifiedTomlForUnknown: policy.requireVerifiedTomlForUnknown,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function deriveCanonicalSacContractId(
+  code: string,
+  issuer: string | null,
+  network: StellarNetwork,
+): string | null {
+  const passphrase = getNetworkPassphrase(network);
+  if (code === "XLM") {
+    return Asset.native().contractId(passphrase);
+  }
+  if (!issuer) {
+    return null;
+  }
+  try {
+    return new Asset(code, issuer).contractId(passphrase);
+  } catch {
+    throw new Error(
+      `Invalid Stellar asset (${code}, issuer=${issuer}) on ${network}.`,
+    );
+  }
+}
+
 async function resolveCanonicalAssetRef(
   raw: AssetRef | string,
   network: StellarNetwork,
@@ -1136,39 +1200,99 @@ async function resolveCanonicalAssetRef(
     const code = raw.trim().toUpperCase();
     const canonical = (STELLAR_ASSETS[network] as Record<string, AssetRef>)[code];
     if (canonical) {
-      return canonical;
+      const expectedSac = deriveCanonicalSacContractId(
+        canonical.code,
+        canonical.issuer,
+        network,
+      );
+      return {
+        ...canonical,
+        sacContractId: expectedSac ?? canonical.sacContractId,
+      };
     }
     const resolved = await resolveStellarTarget(raw, network);
     if (!resolved) {
       throw new Error(`Unable to resolve Stellar asset "${raw}" on ${network}.`);
     }
+    const assetCode = (resolved.assetCode ?? code).toUpperCase();
+    if (resolved.addressType === "contract") {
+      return {
+        code: assetCode,
+        issuer: null,
+        sacContractId: resolved.address,
+        network,
+      };
+    }
+    const issuer = resolved.address;
+    const expectedSac = deriveCanonicalSacContractId(assetCode, issuer, network);
     return {
-      code: (resolved.assetCode ?? code).toUpperCase(),
-      issuer: resolved.address,
-      sacContractId: resolved.addressType === "contract" ? resolved.address : null,
+      code: assetCode,
+      issuer,
+      sacContractId: expectedSac,
       network,
     };
   }
 
   const code = raw.code.trim().toUpperCase();
+  const rawIssuer = raw.issuer?.trim() || null;
+  const rawSac = raw.sacContractId?.trim() || null;
   const canonical = (STELLAR_ASSETS[network] as Record<string, AssetRef>)[code];
-  if (canonical && !raw.issuer) {
-    return canonical;
-  }
+
   if (code === "XLM") {
-    return STELLAR_ASSETS[network].XLM;
+    if (rawIssuer) {
+      throw new Error("Native XLM asset must not specify an issuer.");
+    }
+    const expectedSac = deriveCanonicalSacContractId("XLM", null, network)!;
+    if (rawSac && rawSac !== expectedSac) {
+      throw new Error(
+        "Asset SAC contract ID does not match (code, issuer, network).",
+      );
+    }
+    return {
+      ...STELLAR_ASSETS[network].XLM,
+      sacContractId: expectedSac,
+    };
   }
-  let issuer = raw.issuer ?? null;
+
+  let issuer = rawIssuer;
   if (!issuer) {
-    const resolved = await resolveStellarTarget(code, network);
-    if (resolved) {
-      issuer = resolved.address;
+    if (canonical?.issuer) {
+      issuer = canonical.issuer;
+    } else if (!rawSac) {
+      const resolved = await resolveStellarTarget(code, network);
+      if (resolved && resolved.addressType === "account") {
+        issuer = resolved.address;
+      }
     }
   }
+
+  if (!issuer && !rawSac) {
+    throw new Error(
+      `Unresolved Stellar asset "${code}" on ${network}: issuer or SAC contract ID is required.`,
+    );
+  }
+
+  if (issuer) {
+    // Always derive deterministic SAC from (code, issuer, network);
+    // NEVER inherit canonical.sacContractId when issuer differs.
+    const expectedSac = deriveCanonicalSacContractId(code, issuer, network)!;
+    if (rawSac && rawSac !== expectedSac) {
+      throw new Error(
+        "Asset SAC contract ID does not match (code, issuer, network).",
+      );
+    }
+    return {
+      code,
+      issuer,
+      sacContractId: expectedSac,
+      network,
+    };
+  }
+
   return {
     code,
-    issuer,
-    sacContractId: raw.sacContractId ?? canonical?.sacContractId ?? null,
+    issuer: null,
+    sacContractId: rawSac,
     network,
   };
 }
@@ -1304,11 +1428,209 @@ function getTargetAddressForRegistry(intent: TransactionIntent): string | null {
   return intent.destinationAsset?.issuer ?? intent.destinationAsset?.code ?? null;
 }
 
+interface ScreeningTarget {
+  address: string;
+  assetCode?: string;
+  role: "destination" | "source_issuer" | "dest_issuer";
+}
+
+function collectScreeningTargets(intent: TransactionIntent): ScreeningTarget[] {
+  const candidates: ScreeningTarget[] = [];
+  if (intent.actionType === "SEND") {
+    if (intent.destinationAddress?.trim()) {
+      candidates.push({
+        address: intent.destinationAddress.trim(),
+        role: "destination",
+      });
+    }
+    if (intent.sourceAsset.issuer?.trim()) {
+      candidates.push({
+        address: intent.sourceAsset.issuer.trim(),
+        assetCode: intent.sourceAsset.code,
+        role: "source_issuer",
+      });
+    }
+  } else {
+    if (intent.destinationAsset?.issuer?.trim()) {
+      candidates.push({
+        address: intent.destinationAsset.issuer.trim(),
+        assetCode: intent.destinationAsset.code,
+        role: "dest_issuer",
+      });
+    }
+    if (intent.sourceAsset.issuer?.trim()) {
+      candidates.push({
+        address: intent.sourceAsset.issuer.trim(),
+        assetCode: intent.sourceAsset.code,
+        role: "source_issuer",
+      });
+    }
+  }
+
+  const seen = new Set<string>();
+  const deduped: ScreeningTarget[] = [];
+  for (const c of candidates) {
+    if (!seen.has(c.address)) {
+      seen.add(c.address);
+      deduped.push(c);
+    }
+  }
+  return deduped;
+}
+
+const SEVERITY_RANK: Record<RiskReport["severity"], number> = {
+  LOW: 0,
+  MEDIUM: 1,
+  HIGH: 2,
+  CRITICAL: 3,
+};
+
+async function screenTransactionTargets(params: {
+  intent: TransactionIntent;
+  quote: SwapQuote | null;
+  deps: Pick<TransactionOrchestratorDeps, "db" | "fetchIntelFn">;
+  effectiveSmartAccountId?: string;
+  hasBalanceCheckFailed: boolean;
+}): Promise<{
+  primaryTarget: string | null;
+  primaryIntel: StellarIntelSnapshot | null;
+  primaryRegistryEntry: ReturnType<EvidenceBudgetDB["getAddressRegistryEntry"]>;
+  effectiveTargetRegistryStatus: AddressRegistryStatus | null;
+  blocklistedTargetAddress: string | null;
+  risk: ReturnType<typeof evaluateTransactionRisk>;
+}> {
+  const { intent, quote, deps, effectiveSmartAccountId, hasBalanceCheckFailed } =
+    params;
+  const targets = collectScreeningTargets(intent);
+  const intelFn = deps.fetchIntelFn ?? fetchStellarIntel;
+
+  let primaryTarget: string | null = targets[0]?.address ?? null;
+  let primaryIntel: StellarIntelSnapshot | null = null;
+  let primaryRegistryEntry: ReturnType<
+    EvidenceBudgetDB["getAddressRegistryEntry"]
+  > = null;
+  let effectiveTargetRegistryStatus: AddressRegistryStatus | null = null;
+  let blocklistedTargetAddress: string | null = null;
+  const secondaryIntels: Array<{
+    target: ScreeningTarget;
+    intel: StellarIntelSnapshot;
+  }> = [];
+
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    const reg = deps.db.getAddressRegistryEntry(
+      t.address,
+      effectiveSmartAccountId,
+    );
+    if (i === 0) {
+      primaryRegistryEntry = reg;
+      effectiveTargetRegistryStatus = reg?.status ?? null;
+    }
+    if (reg?.status === "BLOCKLIST") {
+      effectiveTargetRegistryStatus = "BLOCKLIST";
+      if (!blocklistedTargetAddress) {
+        blocklistedTargetAddress = t.address;
+      }
+    }
+
+    let snap: StellarIntelSnapshot | null = null;
+    try {
+      snap = await intelFn(t.address, intent.network, t.assetCode);
+    } catch {
+      snap = null;
+    }
+
+    if (i === 0) {
+      primaryIntel = snap;
+    } else if (snap) {
+      secondaryIntels.push({ target: t, intel: snap });
+    }
+  }
+
+  const risk = evaluateTransactionRisk({
+    intent,
+    quote,
+    intel: primaryIntel,
+    hasBalanceCheckFailed,
+  });
+
+  // Merge secondary counterparty/issuer intel risk signals into the RiskReport
+  const existingFlagKeys = new Set(
+    risk.flags.map((f) => `${f.code}:${f.message}`),
+  );
+  for (const { target, intel: secIntel } of secondaryIntels) {
+    const secRisk = evaluateTransactionRisk({
+      intent,
+      quote: null,
+      intel: secIntel,
+      hasBalanceCheckFailed: false,
+    });
+    for (const flag of secRisk.flags) {
+      // Only propagate meaningful counterparty/issuer risk flags from secondary targets
+      const taggedMessage = `[${target.role}:${target.address.slice(0, 8)}…] ${flag.message}`;
+      const key = `${flag.code}:${taggedMessage}`;
+      if (!existingFlagKeys.has(key)) {
+        existingFlagKeys.add(key);
+        risk.flags.push({
+          ...flag,
+          message: taggedMessage,
+        });
+      }
+    }
+    if (SEVERITY_RANK[secRisk.severity] > SEVERITY_RANK[risk.severity]) {
+      risk.severity = secRisk.severity;
+    }
+    if (secRisk.riskScoreBps > risk.riskScoreBps) {
+      risk.riskScoreBps = secRisk.riskScoreBps;
+    }
+    if (secRisk.hardRedFlag) {
+      risk.hardRedFlag = true;
+    }
+    // Also surface secondary intel's raw riskFlags on primaryIntel if present
+    if (primaryIntel && secIntel.riskFlags.length > 0) {
+      const merged = new Set(primaryIntel.riskFlags);
+      for (const rf of secIntel.riskFlags) {
+        merged.add(`[${target.role}] ${rf}`);
+      }
+      primaryIntel = {
+        ...primaryIntel,
+        riskFlags: Array.from(merged),
+      };
+    }
+  }
+
+  if (primaryIntel) {
+    risk.intelSnapshot = primaryIntel;
+  }
+
+  return {
+    primaryTarget,
+    primaryIntel,
+    primaryRegistryEntry,
+    effectiveTargetRegistryStatus,
+    blocklistedTargetAddress,
+    risk,
+  };
+}
+
+function isDefinitivePreSubmissionError(errMsg: string): boolean {
+  return /HostError|Error\(Auth|Error\(Contract|insufficient|simulation failed|InvalidAction|sac contract id is required|bad_auth|tx_bad_auth|tx_bad_seq/i.test(
+    errMsg,
+  );
+}
+
+function isAmbiguousNetworkOrTimeoutError(errMsg: string): boolean {
+  return /timeout|timed out|abort|econnrefused|econnreset|etimedout|enotfound|fetch failed|network|socket|unavailable|\b502\b|\b503\b|\b504\b|\b429\b/i.test(
+    errMsg,
+  );
+}
+
 function getIntentApprovalDigest(
   intent: TransactionIntent,
   quote: SwapQuote | null,
   approvalExpiresAtIso: string,
   deps: Pick<TransactionOrchestratorDeps, "testnetConfig">,
+  policy: PolicyConfig,
   effectiveSmartAccountId?: string,
 ): string {
   const approvalExpiryUnix = Math.floor(Date.parse(approvalExpiresAtIso) / 1000);
@@ -1333,7 +1655,7 @@ function getIntentApprovalDigest(
     destinationAssetSacContractId: intent.destinationAsset?.sacContractId ?? null,
     maxSlippageBps: intent.maxSlippageBps ?? null,
     memo: intent.memo ?? null,
-    policyVersion: "v2",
+    policyVersion: computePolicyConfigVersion(policy),
     nonce: intent.idempotencyKey || intent.id,
   });
 }
@@ -1376,6 +1698,9 @@ async function executeTransactionIntent(
         patch.status === "FAILED" ? "0" : intent.amountStroops,
       errorMessage: patch.errorMessage ?? null,
       settlementStage: stage,
+      fundingTxHash: patch.fundingTxHash ?? null,
+      swapTxHash: patch.swapTxHash ?? null,
+      deliveryTxHash: patch.deliveryTxHash ?? null,
       refundTxHash: patch.refundTxHash ?? null,
       recoveryNotes: patch.recoveryNotes ?? null,
       createdAt: new Date().toISOString(),
@@ -1384,8 +1709,40 @@ async function executeTransactionIntent(
 
   if (intent.actionType === "SEND") {
     if (isTestnet && deps.testnetConfig && intent.destinationAddress) {
-      deps.db.updateTxIntentState(intent.id, "TX_SUBMITTED");
-      persistStage("FUNDING_PENDING");
+      const sourceSacId = intent.sourceAsset.sacContractId;
+      if (!sourceSacId) {
+        const failedAt = new Date().toISOString();
+        const errMsg =
+          "Source asset SAC contract ID is required for live Testnet SEND execution.";
+        persistStage("FAILED_BEFORE_FUNDS_MOVED", { errorMessage: errMsg });
+        if (executionId) {
+          deps.db.releaseFailedExecution(executionId, errMsg);
+        }
+        const failedIntent = deps.db.updateTxIntentState(
+          intent.id,
+          "TX_FAILED",
+          failedAt,
+        );
+        const receipt = deps.db.saveExecutionReceipt({
+          id: receiptId,
+          intentId: intent.id,
+          status: "FAILED",
+          transactionHash: null,
+          ledgerSequence: null,
+          feeChargedStroops: null,
+          executedAmountStroops: "0",
+          errorMessage: errMsg,
+          settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
+          createdAt: failedAt,
+        });
+        return { intent: failedIntent, receipt };
+      }
+
+      const submittedIntent = deps.db.updateTxIntentState(
+        intent.id,
+        "TX_SUBMITTED",
+      );
+      persistStage("SUBMITTED_UNKNOWN");
       let sendSubmitted = false;
       let sendTxHash: string | null = null;
       let sendLedger: number | null = null;
@@ -1397,9 +1754,7 @@ async function executeTransactionIntent(
             agentSecret: deps.testnetConfig.agentSecret,
             facilitatorSecret: deps.testnetConfig.facilitatorSecret,
             contextRuleId: deps.testnetConfig.contextRuleId,
-            assetContractId:
-              intent.sourceAsset.sacContractId ??
-              deps.testnetConfig.assetContractId,
+            assetContractId: sourceSacId,
             rpcUrl: deps.testnetConfig.rpcUrl,
           },
           {
@@ -1412,6 +1767,7 @@ async function executeTransactionIntent(
         sendLedger = payoutRes.ledgerSequence;
         persistStage("FUNDING_CONFIRMED", {
           transactionHash: sendTxHash,
+          fundingTxHash: sendTxHash,
           ledgerSequence: sendLedger,
         });
 
@@ -1422,9 +1778,7 @@ async function executeTransactionIntent(
             from: deps.testnetConfig.smartAccountId,
             to: intent.destinationAddress,
             amountStroops: BigInt(intent.amountStroops),
-            asset:
-              intent.sourceAsset.sacContractId ??
-              deps.testnetConfig.assetContractId,
+            asset: sourceSacId,
           },
           { rpcUrl: deps.testnetConfig.rpcUrl },
         );
@@ -1450,45 +1804,63 @@ async function executeTransactionIntent(
           executedAmountStroops: intent.amountStroops,
           errorMessage: null,
           settlementStage: "DELIVERY_CONFIRMED",
+          fundingTxHash: payoutRes.transactionHash,
+          deliveryTxHash: payoutRes.transactionHash,
           createdAt: confirmedAt,
         });
         return { intent: finalIntent, receipt };
       } catch (err) {
         const failedAt = new Date().toISOString();
         const errMsg = err instanceof Error ? err.message : String(err);
-        const failedIntent = deps.db.updateTxIntentState(
-          intent.id,
-          "TX_FAILED",
-          failedAt,
-        );
         if (sendSubmitted) {
+          const failedIntent = deps.db.updateTxIntentState(
+            intent.id,
+            "TX_FAILED",
+            failedAt,
+          );
           const recoveryNotes = `SEND transaction ${sendTxHash ?? "unknown"} submitted on-chain but reconciliation failed (${errMsg}); daily spend reservation preserved pending reconciliation.`;
           const receipt = persistStage("RECOVERY_REQUIRED", {
             status: "SUBMITTED",
             transactionHash: sendTxHash,
+            fundingTxHash: sendTxHash,
             ledgerSequence: sendLedger,
             recoveryNotes,
             errorMessage: errMsg,
           });
           return { intent: failedIntent, receipt };
         }
-        persistStage("FAILED_BEFORE_FUNDS_MOVED", { errorMessage: errMsg });
-        if (executionId) {
-          deps.db.releaseFailedExecution(executionId, errMsg);
+        if (isDefinitivePreSubmissionError(errMsg)) {
+          const failedIntent = deps.db.updateTxIntentState(
+            intent.id,
+            "TX_FAILED",
+            failedAt,
+          );
+          persistStage("FAILED_BEFORE_FUNDS_MOVED", { errorMessage: errMsg });
+          if (executionId) {
+            deps.db.releaseFailedExecution(executionId, errMsg);
+          }
+          const receipt = deps.db.saveExecutionReceipt({
+            id: receiptId,
+            intentId: intent.id,
+            status: "FAILED",
+            transactionHash: null,
+            ledgerSequence: null,
+            feeChargedStroops: null,
+            executedAmountStroops: "0",
+            errorMessage: errMsg,
+            settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
+            createdAt: failedAt,
+          });
+          return { intent: failedIntent, receipt };
         }
-        const receipt = deps.db.saveExecutionReceipt({
-          id: receiptId,
-          intentId: intent.id,
-          status: "FAILED",
-          transactionHash: null,
-          ledgerSequence: null,
-          feeChargedStroops: null,
-          executedAmountStroops: "0",
+        // Ambiguous timeout / network / unknown RPC error -> preserve daily spend & SUBMITTED_UNKNOWN
+        const recoveryNotes = `SEND submission outcome unknown (${errMsg}); daily spend reservation preserved pending on-chain reconciliation.`;
+        const receipt = persistStage("SUBMITTED_UNKNOWN", {
+          status: "SUBMITTED",
+          recoveryNotes,
           errorMessage: errMsg,
-          settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
-          createdAt: failedAt,
         });
-        return { intent: failedIntent, receipt };
+        return { intent: submittedIntent, receipt };
       }
     }
 
@@ -1498,16 +1870,19 @@ async function executeTransactionIntent(
       "TX_CONFIRMED",
       simAt,
     );
+    const simTxHash = `sim_tx_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
     const receipt = deps.db.saveExecutionReceipt({
       id: receiptId,
       intentId: intent.id,
       status: "CONFIRMED",
-      transactionHash: `sim_tx_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
+      transactionHash: simTxHash,
       ledgerSequence: null,
       feeChargedStroops: "100",
       executedAmountStroops: intent.amountStroops,
       errorMessage: null,
       settlementStage: "DELIVERY_CONFIRMED",
+      fundingTxHash: simTxHash,
+      deliveryTxHash: simTxHash,
       createdAt: simAt,
     });
     return { intent: finalIntent, receipt };
@@ -1527,7 +1902,10 @@ async function executeTransactionIntent(
     quoteSource === "horizon_sdex" &&
     intent.destinationAsset
   ) {
-    deps.db.updateTxIntentState(intent.id, "TX_SUBMITTED");
+    const submittedIntent = deps.db.updateTxIntentState(
+      intent.id,
+      "TX_SUBMITTED",
+    );
     const effectiveSmartAccountId = deps.testnetConfig?.smartAccountId;
     const payoutFn = deps.executeVerifiedPayoutFn ?? executeVerifiedPayout;
     const swapFn = deps.executeSdexSwapFn ?? executeSdexSwap;
@@ -1543,11 +1921,35 @@ async function executeTransactionIntent(
     let leg1Funded = false;
     persistStage("FUNDING_PENDING");
 
-    if (
-      effectiveSmartAccountId &&
-      intent.sourceAsset.sacContractId &&
-      deps.testnetConfig
-    ) {
+    if (effectiveSmartAccountId && deps.testnetConfig) {
+      if (!intent.sourceAsset.sacContractId) {
+        const failedAt = new Date().toISOString();
+        const errMsg =
+          "Source asset SAC contract ID is required for SWAP Leg 1 Smart Account funding.";
+        persistStage("FAILED_BEFORE_FUNDS_MOVED", { errorMessage: errMsg });
+        if (executionId) {
+          deps.db.releaseFailedExecution(executionId, errMsg);
+        }
+        const failedIntent = deps.db.updateTxIntentState(
+          intent.id,
+          "TX_FAILED",
+          failedAt,
+        );
+        const receipt = deps.db.saveExecutionReceipt({
+          id: receiptId,
+          intentId: intent.id,
+          status: "FAILED",
+          transactionHash: null,
+          ledgerSequence: null,
+          feeChargedStroops: null,
+          executedAmountStroops: "0",
+          errorMessage: errMsg,
+          settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
+          createdAt: failedAt,
+        });
+        return { intent: failedIntent, receipt };
+      }
+
       try {
         // Ensure facilitator has source asset trustline before receiving SAC transfer
         if (intent.sourceAsset.code !== "XLM" && intent.sourceAsset.issuer) {
@@ -1555,10 +1957,7 @@ async function executeTransactionIntent(
             intent.network === "mainnet"
               ? "https://horizon.stellar.org"
               : "https://horizon-testnet.stellar.org";
-          const netPass =
-            intent.network === "mainnet"
-              ? "Public Global Stellar Network ; September 2015"
-              : "Test SDF Network ; September 2015";
+          const netPass = getNetworkPassphrase(intent.network);
           await trustlineFn(
             swapSecret,
             new Asset(intent.sourceAsset.code, intent.sourceAsset.issuer),
@@ -1566,6 +1965,8 @@ async function executeTransactionIntent(
             netPass,
           );
         }
+        // Mark SUBMITTED_UNKNOWN right before broadcast so ambiguous RPC timeouts preserve daily spend
+        persistStage("SUBMITTED_UNKNOWN");
         // Enforce on-chain Smart Account SpendingLimit before swapping on SDEX
         const swapFacilitatorPub = Keypair.fromSecret(swapSecret).publicKey();
         const leg1Res = await payoutFn(
@@ -1586,38 +1987,48 @@ async function executeTransactionIntent(
         leg1Funded = true;
         persistStage("FUNDING_CONFIRMED", {
           transactionHash: leg1TxHash,
+          fundingTxHash: leg1TxHash,
           ledgerSequence: leg1Res.ledgerSequence,
         });
       } catch (err) {
         const failedAt = new Date().toISOString();
         const errMsg = err instanceof Error ? err.message : String(err);
-        persistStage("FAILED_BEFORE_FUNDS_MOVED", { errorMessage: errMsg });
-        if (executionId) {
-          deps.db.releaseFailedExecution(executionId, errMsg);
+        if (isDefinitivePreSubmissionError(errMsg)) {
+          persistStage("FAILED_BEFORE_FUNDS_MOVED", { errorMessage: errMsg });
+          if (executionId) {
+            deps.db.releaseFailedExecution(executionId, errMsg);
+          }
+          const failedIntent = deps.db.updateTxIntentState(
+            intent.id,
+            "TX_FAILED",
+            failedAt,
+          );
+          const receipt = deps.db.saveExecutionReceipt({
+            id: receiptId,
+            intentId: intent.id,
+            status: "FAILED",
+            transactionHash: null,
+            ledgerSequence: null,
+            feeChargedStroops: null,
+            executedAmountStroops: "0",
+            errorMessage: errMsg,
+            settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
+            createdAt: failedAt,
+          });
+          return { intent: failedIntent, receipt };
         }
-        const failedIntent = deps.db.updateTxIntentState(
-          intent.id,
-          "TX_FAILED",
-          failedAt,
-        );
-        const receipt = deps.db.saveExecutionReceipt({
-          id: receiptId,
-          intentId: intent.id,
-          status: "FAILED",
-          transactionHash: null,
-          ledgerSequence: null,
-          feeChargedStroops: null,
-          executedAmountStroops: "0",
+        const recoveryNotes = `SWAP Leg 1 funding outcome unknown (${errMsg}); daily spend reservation preserved pending on-chain reconciliation.`;
+        const receipt = persistStage("SUBMITTED_UNKNOWN", {
+          status: "SUBMITTED",
+          recoveryNotes,
           errorMessage: errMsg,
-          settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
-          createdAt: failedAt,
         });
-        return { intent: failedIntent, receipt };
+        return { intent: submittedIntent, receipt };
       }
     }
 
     // --- LEG 2: Facilitator SDEX pathPaymentStrictSend ---
-    persistStage("SWAP_PENDING");
+    persistStage("SWAP_PENDING", { fundingTxHash: leg1TxHash });
     const classicDest =
       intent.destinationAddress &&
       /^G[A-Z2-7]{55}$/.test(intent.destinationAddress)
@@ -1626,6 +2037,8 @@ async function executeTransactionIntent(
 
     let swapRes: Awaited<ReturnType<typeof executeSdexSwap>>;
     let recon: Awaited<ReturnType<typeof reconcileHorizonTransaction>>;
+    let swapTxHash: string | null = null;
+    let definitiveSwapFailure = false;
     try {
       swapRes = await swapFn({
         sourceSecret: swapSecret,
@@ -1645,25 +2058,69 @@ async function executeTransactionIntent(
           undefined,
       });
 
+      // Record swapTxHash immediately upon return from executeSdexSwap
+      swapTxHash = swapRes.transactionHash;
+      persistStage("SWAP_PENDING", {
+        transactionHash: swapTxHash,
+        fundingTxHash: leg1TxHash,
+        swapTxHash,
+      });
+
       const horizonUrl =
         intent.network === "mainnet"
           ? "https://horizon.stellar.org"
           : "https://horizon-testnet.stellar.org";
       recon = await reconHorizonFn(swapRes.transactionHash, horizonUrl);
+      if (recon.status === "UNAVAILABLE" || recon.status === "NOT_FOUND") {
+        // Ambiguous Horizon reconciliation -> DO NOT trigger automated refund!
+        const recoveryNotes = `Horizon swap ${swapRes.transactionHash} reconciliation returned ${recon.status} (${recon.mismatchReason ?? "unconfirmed"}). Automated refund withheld to prevent double-spend; awaiting reconciliation.`;
+        const receipt = persistStage("SUBMITTED_UNKNOWN", {
+          status: "SUBMITTED",
+          transactionHash: swapRes.transactionHash,
+          fundingTxHash: leg1TxHash,
+          swapTxHash: swapRes.transactionHash,
+          recoveryNotes,
+          errorMessage: recoveryNotes,
+        });
+        return { intent: submittedIntent, receipt };
+      }
       if (!recon.confirmed) {
+        // recon.status === "FAILED": definitive on-chain failure -> safe to auto-refund
+        definitiveSwapFailure = true;
         throw new Error(
-          `Horizon swap ${swapRes.transactionHash} reconciliation failed (${recon.status}: ${recon.mismatchReason ?? "unconfirmed"}).`,
+          `Horizon swap ${swapRes.transactionHash} definitively failed on-chain (${recon.status}: ${recon.mismatchReason ?? "failed"}).`,
         );
       }
 
       persistStage("SWAP_CONFIRMED", {
         transactionHash: swapRes.transactionHash,
+        fundingTxHash: leg1TxHash,
+        swapTxHash: swapRes.transactionHash,
         ledgerSequence: recon.ledgerSequence ?? swapRes.ledgerSequence,
         feeChargedStroops: recon.feeCharged ?? swapRes.feeCharged,
       });
     } catch (err) {
       const failedAt = new Date().toISOString();
       const errMsg = err instanceof Error ? err.message : String(err);
+
+      // If swapTxHash was already returned and the error came from a transient Horizon error (not definitive FAILED),
+      // OR if executeSdexSwap threw an ambiguous network/timeout error -> NEVER auto-refund!
+      const isAmbiguousSwapOutcome =
+        (swapTxHash !== null && !definitiveSwapFailure) ||
+        (swapTxHash === null && isAmbiguousNetworkOrTimeoutError(errMsg));
+
+      if (isAmbiguousSwapOutcome) {
+        const recoveryNotes = `SDEX swap outcome unknown (${errMsg})${swapTxHash ? ` [swapTx=${swapTxHash}]` : ""}; automated refund withheld and daily spend reservation preserved pending reconciliation.`;
+        const receipt = persistStage("SUBMITTED_UNKNOWN", {
+          status: "SUBMITTED",
+          transactionHash: swapTxHash ?? leg1TxHash,
+          fundingTxHash: leg1TxHash,
+          swapTxHash,
+          recoveryNotes,
+          errorMessage: errMsg,
+        });
+        return { intent: submittedIntent, receipt };
+      }
 
       if (!leg1Funded) {
         // No Smart Account funds moved -> safe to release daily spend
@@ -1691,9 +2148,13 @@ async function executeTransactionIntent(
         return { intent: failedIntent, receipt };
       }
 
-      // Leg 1 already moved funds -> attempt best-effort automated refund.
+      // Leg 1 already moved funds and Leg 2 definitively failed -> attempt best-effort automated refund.
       // NEVER release daily spend reservation unless refund confirms!
-      persistStage("REFUND_PENDING", { errorMessage: errMsg });
+      persistStage("REFUND_PENDING", {
+        fundingTxHash: leg1TxHash,
+        swapTxHash,
+        errorMessage: errMsg,
+      });
       if (
         effectiveSmartAccountId &&
         intent.sourceAsset.sacContractId &&
@@ -1723,6 +2184,8 @@ async function executeTransactionIntent(
             executedAmountStroops: "0",
             errorMessage: errMsg,
             settlementStage: "REFUND_CONFIRMED",
+            fundingTxHash: leg1TxHash,
+            swapTxHash,
             refundTxHash: refundRes.transactionHash,
             recoveryNotes,
             createdAt: failedAt,
@@ -1740,6 +2203,8 @@ async function executeTransactionIntent(
           const receipt = persistStage("RECOVERY_REQUIRED", {
             status: "SUBMITTED",
             transactionHash: leg1TxHash,
+            fundingTxHash: leg1TxHash,
+            swapTxHash,
             recoveryNotes,
             errorMessage: `${errMsg} (refund failed: ${refundErrMsg})`,
           });
@@ -1756,6 +2221,8 @@ async function executeTransactionIntent(
       const receipt = persistStage("RECOVERY_REQUIRED", {
         status: "SUBMITTED",
         transactionHash: leg1TxHash,
+        fundingTxHash: leg1TxHash,
+        swapTxHash,
         recoveryNotes,
         errorMessage: errMsg,
       });
@@ -1763,22 +2230,50 @@ async function executeTransactionIntent(
     }
 
     // --- LEG 3: Deliver swapped output back into user's Soroban Smart Account (C...) ---
-    persistStage("DELIVERY_PENDING");
-    if (
-      effectiveSmartAccountId &&
-      !classicDest &&
-      intent.destinationAsset.sacContractId &&
-      BigInt(swapRes.destAmountStroops) > 0n &&
-      deps.testnetConfig
-    ) {
+    persistStage("DELIVERY_PENDING", {
+      fundingTxHash: leg1TxHash,
+      swapTxHash: swapRes.transactionHash,
+    });
+    let deliveryTxHash: string | null = classicDest
+      ? swapRes.transactionHash
+      : null;
+
+    if (effectiveSmartAccountId && !classicDest && deps.testnetConfig) {
+      const destSacId = intent.destinationAsset.sacContractId;
+      const destAmount = BigInt(swapRes.destAmountStroops);
+      if (!destSacId || destAmount <= 0n) {
+        const failedAt = new Date().toISOString();
+        const reason = !destSacId
+          ? `Destination asset ${intent.destinationAsset.code} is missing a canonical SAC contract ID for Smart Account delivery.`
+          : `Swap returned non-positive destination amount (${swapRes.destAmountStroops} stroops) for Smart Account delivery.`;
+        const recoveryNotes = `SDEX swap confirmed (${swapRes.transactionHash}) but Leg 3 delivery to ${effectiveSmartAccountId} could not execute: ${reason} Swapped asset held by facilitator; daily spend reservation preserved.`;
+        const failedIntent = deps.db.updateTxIntentState(
+          intent.id,
+          "TX_FAILED",
+          failedAt,
+        );
+        const receipt = persistStage("RECOVERY_REQUIRED", {
+          status: "SUBMITTED",
+          transactionHash: swapRes.transactionHash,
+          fundingTxHash: leg1TxHash,
+          swapTxHash: swapRes.transactionHash,
+          ledgerSequence: recon.ledgerSequence ?? swapRes.ledgerSequence,
+          feeChargedStroops: recon.feeCharged ?? swapRes.feeCharged,
+          recoveryNotes,
+          errorMessage: reason,
+        });
+        return { intent: failedIntent, receipt };
+      }
+
       try {
-        await deliverFn({
+        const deliveryRes = await deliverFn({
           senderSecret: swapSecret,
           smartAccountId: effectiveSmartAccountId,
-          assetContractId: intent.destinationAsset.sacContractId,
-          amountStroops: BigInt(swapRes.destAmountStroops),
+          assetContractId: destSacId,
+          amountStroops: destAmount,
           rpcUrl: deps.testnetConfig.rpcUrl,
         });
+        deliveryTxHash = deliveryRes.transactionHash;
       } catch (deliverErr) {
         const failedAt = new Date().toISOString();
         const deliverErrMsg =
@@ -1792,6 +2287,8 @@ async function executeTransactionIntent(
         const receipt = persistStage("RECOVERY_REQUIRED", {
           status: "SUBMITTED",
           transactionHash: swapRes.transactionHash,
+          fundingTxHash: leg1TxHash,
+          swapTxHash: swapRes.transactionHash,
           ledgerSequence: recon.ledgerSequence ?? swapRes.ledgerSequence,
           feeChargedStroops: recon.feeCharged ?? swapRes.feeCharged,
           recoveryNotes,
@@ -1817,6 +2314,9 @@ async function executeTransactionIntent(
       executedAmountStroops: intent.amountStroops,
       errorMessage: null,
       settlementStage: "DELIVERY_CONFIRMED",
+      fundingTxHash: leg1TxHash,
+      swapTxHash: swapRes.transactionHash,
+      deliveryTxHash,
       createdAt: confirmedAt,
     });
     return { intent: finalIntent, receipt };
@@ -1833,19 +2333,208 @@ async function executeTransactionIntent(
     quoteSource === "mainnet_reference_quote"
       ? "SIMULATED (mainnet_reference_quote): executed in simulated mode because Testnet SDEX lacked liquidity."
       : null;
+  const simSwapHash = `sim_swap_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
   const receipt = deps.db.saveExecutionReceipt({
     id: receiptId,
     intentId: intent.id,
     status: "CONFIRMED",
-    transactionHash: `sim_swap_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
+    transactionHash: simSwapHash,
     ledgerSequence: null,
     feeChargedStroops: "100",
     executedAmountStroops: intent.amountStroops,
     errorMessage: receiptNote,
     settlementStage: "DELIVERY_CONFIRMED",
+    swapTxHash: simSwapHash,
+    deliveryTxHash: simSwapHash,
     createdAt: simAt,
   });
   return { intent: finalIntent, receipt };
+}
+
+/**
+ * Startup / periodic reconciler for unresolved `SUBMITTED_UNKNOWN` and
+ * `RECOVERY_REQUIRED` executions. Idempotent and non-destructive: never
+ * releases daily spend unless a transaction is definitively proven failed on-chain.
+ */
+export async function reconcileUnresolvedExecutions(
+  deps: Pick<
+    TransactionOrchestratorDeps,
+    "db" | "testnetConfig" | "reconcileTxFn" | "reconcileHorizonTxFn"
+  >,
+): Promise<{
+  checked: number;
+  confirmed: number;
+  failed: number;
+  unresolved: number;
+}> {
+  const pending = deps.db.listUnresolvedExecutions();
+  const reconTxFn = deps.reconcileTxFn ?? reconcileTransaction;
+  const reconHorizonFn =
+    deps.reconcileHorizonTxFn ?? reconcileHorizonTransaction;
+
+  let checked = 0;
+  let confirmed = 0;
+  let failed = 0;
+  let unresolved = 0;
+
+  for (const receipt of pending) {
+    checked++;
+    try {
+      const intent = deps.db.getTxIntent(receipt.intentId);
+      if (!intent || intent.mode !== "testnet" || !deps.testnetConfig) {
+        unresolved++;
+        continue;
+      }
+
+      if (intent.actionType === "SEND") {
+        const txHash =
+          receipt.deliveryTxHash ??
+          receipt.fundingTxHash ??
+          receipt.transactionHash;
+        if (
+          !txHash ||
+          !intent.destinationAddress ||
+          !intent.sourceAsset.sacContractId
+        ) {
+          unresolved++;
+          continue;
+        }
+        const recon = await reconTxFn(
+          txHash,
+          {
+            from: isValidStellarCAddress(intent.sourceAddress)
+              ? intent.sourceAddress
+              : deps.testnetConfig.smartAccountId,
+            to: intent.destinationAddress,
+            amountStroops: BigInt(intent.amountStroops),
+            asset: intent.sourceAsset.sacContractId,
+          },
+          { rpcUrl: deps.testnetConfig.rpcUrl },
+        );
+        if (recon.confirmed) {
+          deps.db.updateExecutionSettlementStage(
+            receipt.id,
+            "DELIVERY_CONFIRMED",
+            {
+              status: "CONFIRMED",
+              transactionHash: txHash,
+              fundingTxHash: txHash,
+              deliveryTxHash: txHash,
+              ledgerSequence: recon.ledgerSequence,
+              errorMessage: null,
+              recoveryNotes: `Reconciled on-chain as CONFIRMED (ledger ${recon.ledgerSequence ?? "unknown"}).`,
+            },
+          );
+          if (
+            intent.state === "TX_SUBMITTED" ||
+            intent.state === "EXECUTION_PENDING"
+          ) {
+            deps.db.updateTxIntentState(intent.id, "TX_CONFIRMED");
+          }
+          confirmed++;
+        } else if (recon.status === "FAILED") {
+          deps.db.updateExecutionSettlementStage(
+            receipt.id,
+            "FAILED_BEFORE_FUNDS_MOVED",
+            {
+              status: "FAILED",
+              errorMessage:
+                recon.mismatchReason ?? "Transaction failed on-chain.",
+              recoveryNotes: "Reconciled on-chain as definitively FAILED.",
+            },
+          );
+          if (
+            intent.state === "TX_SUBMITTED" ||
+            intent.state === "EXECUTION_PENDING"
+          ) {
+            deps.db.updateTxIntentState(intent.id, "TX_FAILED");
+          }
+          failed++;
+        } else {
+          unresolved++;
+        }
+        continue;
+      }
+
+      // SWAP reconciliation
+      const swapTxHash =
+        receipt.swapTxHash ??
+        (receipt.settlementStage === "SWAP_PENDING" ||
+        receipt.settlementStage === "SUBMITTED_UNKNOWN"
+          ? receipt.transactionHash
+          : null);
+      if (!swapTxHash) {
+        unresolved++;
+        continue;
+      }
+      const horizonUrl =
+        intent.network === "mainnet"
+          ? "https://horizon.stellar.org"
+          : "https://horizon-testnet.stellar.org";
+      const recon = await reconHorizonFn(swapTxHash, horizonUrl);
+      const isClassicDest = Boolean(
+        intent.destinationAddress &&
+          /^G[A-Z2-7]{55}$/.test(intent.destinationAddress),
+      );
+
+      if (recon.confirmed) {
+        if (receipt.deliveryTxHash || isClassicDest) {
+          deps.db.updateExecutionSettlementStage(
+            receipt.id,
+            "DELIVERY_CONFIRMED",
+            {
+              status: "CONFIRMED",
+              transactionHash: swapTxHash,
+              swapTxHash,
+              deliveryTxHash: receipt.deliveryTxHash ?? swapTxHash,
+              ledgerSequence: recon.ledgerSequence,
+              feeChargedStroops: recon.feeCharged,
+              errorMessage: null,
+              recoveryNotes: `Reconciled on Horizon as CONFIRMED (ledger ${recon.ledgerSequence ?? "unknown"}).`,
+            },
+          );
+          if (
+            intent.state === "TX_SUBMITTED" ||
+            intent.state === "EXECUTION_PENDING"
+          ) {
+            deps.db.updateTxIntentState(intent.id, "TX_CONFIRMED");
+          }
+          confirmed++;
+        } else {
+          deps.db.updateExecutionSettlementStage(
+            receipt.id,
+            "RECOVERY_REQUIRED",
+            {
+              status: "SUBMITTED",
+              transactionHash: swapTxHash,
+              swapTxHash,
+              ledgerSequence: recon.ledgerSequence,
+              feeChargedStroops: recon.feeCharged,
+              recoveryNotes: `Reconciled swap ${swapTxHash} as CONFIRMED on Horizon; Leg 3 delivery to Smart Account still required.`,
+            },
+          );
+          unresolved++;
+        }
+      } else if (recon.status === "FAILED") {
+        deps.db.updateExecutionSettlementStage(
+          receipt.id,
+          "RECOVERY_REQUIRED",
+          {
+            status: "SUBMITTED",
+            swapTxHash,
+            recoveryNotes: `Reconciled swap ${swapTxHash} as definitively FAILED on Horizon; operator refund/recovery required.`,
+          },
+        );
+        unresolved++;
+      } else {
+        unresolved++;
+      }
+    } catch {
+      unresolved++;
+    }
+  }
+
+  return { checked, confirmed, failed, unresolved };
 }
 
 /**
@@ -1859,6 +2548,16 @@ export async function scanAndProcessTransaction(
   deps: TransactionOrchestratorDeps,
 ): Promise<ScanTransactionOutput> {
   const network: StellarNetwork = req.network ?? "testnet";
+  const effectiveMode: SessionMode =
+    req.mode ?? deps.mode ?? (deps.testnetConfig ? "testnet" : "simulated");
+
+  // P1-11: Reject mainnet financial execution when in live Testnet mode
+  if (effectiveMode === "testnet" && network !== "testnet") {
+    throw new Error(
+      "Mainnet financial execution is disabled; live execution is restricted to Stellar Testnet.",
+    );
+  }
+
   const amountStroops = parseAmountStroops(req);
   const sourceAsset = await resolveCanonicalAssetRef(req.sourceAsset, network);
   const destinationAsset =
@@ -1877,9 +2576,6 @@ export async function scanAndProcessTransaction(
   const idempotencyKey =
     req.idempotencyKey?.trim() ||
     `tx_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-
-  const effectiveMode: SessionMode =
-    req.mode ?? deps.mode ?? (deps.testnetConfig ? "testnet" : "simulated");
 
   const overrideSmartAccountId = isValidStellarCAddress(req.smartAccountId)
     ? req.smartAccountId.trim()
@@ -1901,12 +2597,31 @@ export async function scanAndProcessTransaction(
         }
       : deps;
 
+  const canonicalSource = req.sourceAddress.trim();
+  const canonicalDest = req.destinationAddress?.trim() ?? null;
+  const requestHash = createHash("sha256")
+    .update(
+      canonicalJson({
+        actionType: req.actionType,
+        network,
+        sourceAddress: canonicalSource,
+        destinationAddress: canonicalDest,
+        sourceAsset,
+        destinationAsset,
+        amountStroops: amountStroops.toString(),
+        maxSlippageBps: req.maxSlippageBps ?? null,
+        memo: req.memo ?? null,
+        mode: effectiveMode,
+      }),
+    )
+    .digest("hex");
+
   const initialIntent: TransactionIntentWithMode = {
     id: `intent_${randomUUID().slice(0, 12)}`,
     actionType: req.actionType,
     network,
-    sourceAddress: req.sourceAddress.trim(),
-    destinationAddress: req.destinationAddress?.trim() ?? null,
+    sourceAddress: canonicalSource,
+    destinationAddress: canonicalDest,
     sourceAsset,
     destinationAsset,
     amountStroops: amountStroops.toString(),
@@ -1915,11 +2630,12 @@ export async function scanAndProcessTransaction(
     state: "INTENT_RECEIVED",
     mode: effectiveMode,
     idempotencyKey,
+    requestHash,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
 
-  let intent = deps.db.createTxIntent(initialIntent);
+  let intent = deps.db.createTxIntent(initialIntent, requestHash);
   if (intent.state !== "INTENT_RECEIVED") {
     return {
       intent,
@@ -1963,32 +2679,15 @@ export async function scanAndProcessTransaction(
 
   // 3. Risk Assessment & Pre-flight RPC balance/cap checks
   intent = deps.db.updateTxIntentState(intent.id, "RISK_ASSESSMENT_PENDING");
-  const intelTarget =
-    intent.actionType === "SWAP" &&
-    intent.destinationAsset?.code === "XLM" &&
-    !intent.destinationAsset?.issuer
-      ? intent.sourceAsset.issuer ?? null
-      : getTargetAddressForRegistry(intent);
-  let intel: StellarIntelSnapshot | null = null;
-  if (intelTarget) {
-    try {
-      const intelFn = deps.fetchIntelFn ?? fetchStellarIntel;
-      intel = await intelFn(
-        intelTarget,
-        network,
-        intent.actionType === "SWAP" && intent.destinationAsset?.issuer
-          ? destinationAsset?.code
-          : undefined,
-      );
-    } catch {
-      intel = null;
-    }
-  }
 
   const policy = deps.db.getPolicyConfig(effectiveSmartAccountId);
   const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   let dailySpentStroops = BigInt(
-    deps.db.getDailyExecutedStroops(sinceIso, effectiveSmartAccountId),
+    deps.db.getDailyExecutedStroops(sinceIso, effectiveSmartAccountId, {
+      mode: effectiveMode,
+      assetSacContractId: intent.sourceAsset.sacContractId,
+      assetCode: intent.sourceAsset.code,
+    }),
   );
   let activeDailyCapStroops = BigInt(policy.dailyCapStroops);
   let availableBalanceStroops: bigint | null = null;
@@ -2038,24 +2737,32 @@ export async function scanAndProcessTransaction(
       dailySpentStroops = onChainSpent;
     }
 
-    try {
-      availableBalanceStroops = await balFn(
-        intent.sourceAsset.sacContractId ??
-          effectiveDeps.testnetConfig.assetContractId,
-        liveSmartAccountId,
-        { rpcUrl: effectiveDeps.testnetConfig.rpcUrl },
-      );
-    } catch {
+    if (!intent.sourceAsset.sacContractId) {
       hasBalanceCheckFailed = true;
+    } else {
+      try {
+        availableBalanceStroops = await balFn(
+          intent.sourceAsset.sacContractId,
+          liveSmartAccountId,
+          { rpcUrl: effectiveDeps.testnetConfig.rpcUrl },
+        );
+      } catch {
+        hasBalanceCheckFailed = true;
+      }
     }
   }
 
-  const risk = evaluateTransactionRisk({
+  // P1-10: Multi-target counterparty & issuer screening
+  const screened = await screenTransactionTargets({
     intent,
     quote,
-    intel,
+    deps,
+    effectiveSmartAccountId,
     hasBalanceCheckFailed,
   });
+  const intelTarget = screened.primaryTarget;
+  const registryEntry = screened.primaryRegistryEntry;
+  const risk = screened.risk;
 
   // Live Horizon trustline & account-existence check for classic G-address SENDs
   if (
@@ -2126,10 +2833,6 @@ export async function scanAndProcessTransaction(
         Date.parse(process.env.AGENT_PERMISSION_EXPIRES_AT) <= Date.now()),
   );
 
-  const registryEntry = intelTarget
-    ? deps.db.getAddressRegistryEntry(intelTarget, effectiveSmartAccountId)
-    : null;
-
   const verdict = evaluateTransactionPolicy({
     intent,
     quote,
@@ -2137,11 +2840,13 @@ export async function scanAndProcessTransaction(
     policy,
     dailySpentStroops,
     activeDailyCapStroops,
-    targetRegistryStatus: registryEntry?.status ?? null,
+    targetRegistryStatus: screened.effectiveTargetRegistryStatus,
     availableBalanceStroops,
     agentPermissionExpired,
   });
   deps.db.savePolicyVerdict(verdict);
+
+  const isDryRun = req.autoExecute === false;
 
   // 5. Branch on PolicyVerdict.decision
   if (verdict.decision === "REJECT") {
@@ -2151,9 +2856,9 @@ export async function scanAndProcessTransaction(
     const hasHardRisk =
       risk.severity === "CRITICAL" ||
       Boolean((risk as { hardRedFlag?: boolean }).hardRedFlag) ||
-      registryEntry?.status === "BLOCKLIST";
+      screened.effectiveTargetRegistryStatus === "BLOCKLIST";
 
-    if (intelTarget && hasHardRisk) {
+    if (intelTarget && hasHardRisk && !isDryRun) {
       deps.db.upsertAddressRegistryEntry(
         {
           address: intelTarget,
@@ -2201,8 +2906,27 @@ export async function scanAndProcessTransaction(
       quote,
       expiresAt,
       effectiveDeps,
+      policy,
       effectiveSmartAccountId,
     );
+
+    // P1-12: Side-effect-free dry-run — do NOT persist an executable PENDING row in tx_approvals
+    if (isDryRun) {
+      const dryRunApproval: ApprovalRequestWithDigest = {
+        id: `dryrun_${randomUUID().slice(0, 12)}`,
+        intentId: intent.id,
+        status: "PENDING",
+        requestedReason: `[DRY-RUN] ${verdict.reason}`,
+        reviewer: null,
+        decisionNotes:
+          "Dry-run preview (autoExecute=false, dryRun=true); not persisted in tx_approvals.",
+        approvalDigest,
+        expiresAt,
+        resolvedAt: null,
+        createdAt: pausedAt,
+      };
+      return { intent, quote, risk, verdict, approval: dryRunApproval, receipt: null };
+    }
 
     const approval = deps.db.createApprovalRequest({
       id: `apr_${randomUUID().slice(0, 12)}`,
@@ -2222,8 +2946,7 @@ export async function scanAndProcessTransaction(
 
   // APPROVED
   intent = deps.db.updateTxIntentState(intent.id, "APPROVED");
-  const autoExecute = req.autoExecute !== false;
-  if (!autoExecute) {
+  if (isDryRun) {
     return { intent, quote, risk, verdict, approval: null, receipt: null };
   }
 
@@ -2233,6 +2956,9 @@ export async function scanAndProcessTransaction(
     dailyCapStroops: activeDailyCapStroops.toString(),
     sinceIso,
     smartAccountId: effectiveSmartAccountId,
+    mode: effectiveMode,
+    assetSacContractId: intent.sourceAsset.sacContractId,
+    assetCode: intent.sourceAsset.code,
     onChainSpentStroops,
   });
   if (!reservation.ok) {
@@ -2265,7 +2991,7 @@ export async function scanAndProcessTransaction(
   if (
     execRes.receipt.status === "CONFIRMED" &&
     intelTarget &&
-    registryEntry?.status !== "BLOCKLIST"
+    screened.effectiveTargetRegistryStatus !== "BLOCKLIST"
   ) {
     deps.db.upsertAddressRegistryEntry(
       {
@@ -2314,6 +3040,9 @@ export async function decideTransactionApproval(
     decisionNotes: input.notes?.trim() || null,
   });
 
+  let approval: ApprovalRequestWithDigest;
+  let intent: TransactionIntentWithMode;
+
   if (!resolveRes.ok) {
     if (resolveRes.reasonCode === "EXPIRED") {
       return {
@@ -2330,8 +3059,15 @@ export async function decideTransactionApproval(
         reason: resolveRes.reason,
       };
     }
-    // Idempotent retry when ALREADY_RESOLVED as APPROVED and caller sends APPROVE
+    // P1-02: Resumable interrupted approval — approval was granted but execution crashed before receipt creation
     if (
+      resolveRes.reasonCode === "ALREADY_RESOLVED_NEEDS_RESUME" &&
+      input.decision === "APPROVE"
+    ) {
+      approval = resolveRes.approval;
+      intent = resolveRes.intent;
+    } else if (
+      // Idempotent retry when ALREADY_RESOLVED as APPROVED and execution receipt already exists
       resolveRes.reasonCode === "ALREADY_RESOLVED" &&
       resolveRes.approval?.status === "APPROVED" &&
       input.decision === "APPROVE"
@@ -2349,16 +3085,25 @@ export async function decideTransactionApproval(
           receipt: existingReceipt,
         };
       }
+      return {
+        ok: false,
+        reasonCode: "ALREADY_RESOLVED",
+        reason: resolveRes.reason,
+        approval: resolveRes.approval,
+      };
+    } else {
+      return {
+        ok: false,
+        reasonCode: "ALREADY_RESOLVED",
+        reason: resolveRes.reason,
+        approval: resolveRes.approval,
+      };
     }
-    return {
-      ok: false,
-      reasonCode: "ALREADY_RESOLVED",
-      reason: resolveRes.reason,
-      approval: resolveRes.approval,
-    };
+  } else {
+    approval = resolveRes.approval;
+    intent = resolveRes.intent;
   }
 
-  const { approval, intent } = resolveRes;
   const quote = deps.db.getSwapQuoteByIntent(intent.id);
   const targetAddr = getTargetAddressForRegistry(intent);
   const effectiveSmartAccountId = isValidStellarCAddress(intent.sourceAddress)
@@ -2456,10 +3201,11 @@ export async function decideTransactionApproval(
     };
   }
 
-  // SEC-08: Pre-execution blocklist re-check (even if approval was created earlier)
-  if (targetAddr) {
+  // SEC-08: Pre-execution blocklist re-check across all counterparty & issuer targets
+  const preCheckTargets = collectScreeningTargets(intent);
+  for (const t of preCheckTargets) {
     const currentRegistryEntry = deps.db.getAddressRegistryEntry(
-      targetAddr,
+      t.address,
       effectiveSmartAccountId,
     );
     if (currentRegistryEntry?.status === "BLOCKLIST") {
@@ -2470,7 +3216,7 @@ export async function decideTransactionApproval(
         nowIso,
       );
       const reason =
-        "Target address is on the BLOCKLIST and cannot be executed.";
+        "Target address or asset issuer is on the BLOCKLIST and cannot be executed.";
       const receipt = deps.db.saveExecutionReceipt({
         id: `exec_${randomUUID().slice(0, 12)}`,
         intentId: intent.id,
@@ -2494,12 +3240,14 @@ export async function decideTransactionApproval(
     }
   }
 
-  // Re-check approval digest & quote freshness before execution
+  // Re-check approval digest (including current PolicyConfig hash) & quote freshness before execution
+  const policy = deps.db.getPolicyConfig(effectiveSmartAccountId);
   const expectedDigest = getIntentApprovalDigest(
     intent,
     quote,
     approval.expiresAt,
     effectiveDeps,
+    policy,
     effectiveSmartAccountId,
   );
   if (!approval.approvalDigest || expectedDigest !== approval.approvalDigest) {
@@ -2518,14 +3266,14 @@ export async function decideTransactionApproval(
       feeChargedStroops: null,
       executedAmountStroops: "0",
       errorMessage:
-        "Approval digest mismatch: transaction parameters or expiry changed.",
+        "Approval digest mismatch: transaction parameters, policy config, or expiry changed.",
       createdAt: nowIso,
     });
     return {
       ok: false,
       reasonCode: "DIGEST_MISMATCH",
       reason:
-        "Approval digest mismatch: transaction parameters or expiry changed.",
+        "Approval digest mismatch: transaction parameters, policy config, or expiry changed.",
       approval,
       intent: failedIntent,
       receipt,
@@ -2633,26 +3381,72 @@ export async function decideTransactionApproval(
     }
   }
 
-  // Re-check daily cap and atomically reserve spend before executing
-  const policy = deps.db.getPolicyConfig(effectiveSmartAccountId);
+  // P1-03 & P1-07: Fresh pre-sign intel, balance, spending-limit, risk, and policy check
   const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   let activeDailyCapStroops = BigInt(policy.dailyCapStroops);
   let onChainSpentStroops: string | undefined;
+  let availableBalanceStroops: bigint | null = null;
+  let hasBalanceCheckFailed = false;
   const effectiveMode: SessionMode =
     intent.mode ?? deps.mode ?? (effectiveDeps.testnetConfig ? "testnet" : "simulated");
 
+  if (effectiveMode === "testnet" && intent.network !== "testnet") {
+    const nowIso = new Date().toISOString();
+    const errMsg =
+      "Mainnet financial execution is disabled; live execution is restricted to Stellar Testnet.";
+    const failedIntent = deps.db.updateTxIntentState(
+      intent.id,
+      "TX_CANCELLED",
+      nowIso,
+    );
+    const receipt = deps.db.saveExecutionReceipt({
+      id: `exec_${randomUUID().slice(0, 12)}`,
+      intentId: intent.id,
+      status: "CANCELLED",
+      transactionHash: null,
+      ledgerSequence: null,
+      feeChargedStroops: null,
+      executedAmountStroops: "0",
+      errorMessage: errMsg,
+      settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
+      createdAt: nowIso,
+    });
+    return {
+      ok: false,
+      reasonCode: "EXECUTION_FAILED",
+      reason: errMsg,
+      approval,
+      intent: failedIntent,
+      receipt,
+    };
+  }
+
+  let dailySpentStroops = BigInt(
+    deps.db.getDailyExecutedStroops(sinceIso, effectiveSmartAccountId, {
+      mode: effectiveMode,
+      assetSacContractId: intent.sourceAsset.sacContractId,
+      assetCode: intent.sourceAsset.code,
+    }),
+  );
+
   if (effectiveMode === "testnet" && effectiveDeps.testnetConfig) {
+    const liveSmartAccountId =
+      effectiveSmartAccountId ?? effectiveDeps.testnetConfig.smartAccountId;
     try {
       const slFn =
         effectiveDeps.getSpendingLimitStateFn ?? getSpendingLimitState;
       const slState = await slFn(
-        effectiveSmartAccountId ?? effectiveDeps.testnetConfig.smartAccountId,
+        liveSmartAccountId,
         effectiveDeps.testnetConfig.contextRuleId,
         { rpcUrl: effectiveDeps.testnetConfig.rpcUrl },
       );
       const onChainLimit = BigInt(slState.spendingLimitStroops);
+      const onChainSpent = BigInt(slState.cachedTotalSpentStroops);
       if (onChainLimit > 0n && onChainLimit < activeDailyCapStroops) {
         activeDailyCapStroops = onChainLimit;
+      }
+      if (onChainSpent > dailySpentStroops) {
+        dailySpentStroops = onChainSpent;
       }
       onChainSpentStroops = slState.cachedTotalSpentStroops;
     } catch {
@@ -2685,6 +3479,77 @@ export async function decideTransactionApproval(
         receipt,
       };
     }
+
+    if (!intent.sourceAsset.sacContractId) {
+      hasBalanceCheckFailed = true;
+    } else {
+      try {
+        const balFn = effectiveDeps.getTokenBalanceFn ?? getTokenBalance;
+        availableBalanceStroops = await balFn(
+          intent.sourceAsset.sacContractId,
+          liveSmartAccountId,
+          { rpcUrl: effectiveDeps.testnetConfig.rpcUrl },
+        );
+      } catch {
+        hasBalanceCheckFailed = true;
+      }
+    }
+  }
+
+  // Re-fetch live intel, re-run risk assessment, and re-run full policy evaluation before signing
+  const freshScreened = await screenTransactionTargets({
+    intent,
+    quote,
+    deps,
+    effectiveSmartAccountId,
+    hasBalanceCheckFailed,
+  });
+  const agentPermissionExpired = Boolean(
+    deps.agentPermissionExpired ??
+      (process.env.AGENT_PERMISSION_EXPIRES_AT &&
+        Date.parse(process.env.AGENT_PERMISSION_EXPIRES_AT) <= Date.now()),
+  );
+  const freshVerdict = evaluateTransactionPolicy({
+    intent,
+    quote,
+    risk: freshScreened.risk,
+    policy,
+    dailySpentStroops,
+    activeDailyCapStroops,
+    targetRegistryStatus: freshScreened.effectiveTargetRegistryStatus,
+    availableBalanceStroops,
+    agentPermissionExpired,
+  });
+
+  if (freshVerdict.decision === "REJECT") {
+    const nowIso = new Date().toISOString();
+    const cancelledIntent = deps.db.updateTxIntentState(
+      intent.id,
+      "TX_CANCELLED",
+      nowIso,
+    );
+    const isBlocklisted =
+      freshScreened.effectiveTargetRegistryStatus === "BLOCKLIST";
+    const receipt = deps.db.saveExecutionReceipt({
+      id: `exec_${randomUUID().slice(0, 12)}`,
+      intentId: intent.id,
+      status: "CANCELLED",
+      transactionHash: null,
+      ledgerSequence: null,
+      feeChargedStroops: null,
+      executedAmountStroops: "0",
+      errorMessage: `BLOCKED (fresh pre-sign policy check): ${freshVerdict.reason}`,
+      settlementStage: "FAILED_BEFORE_FUNDS_MOVED",
+      createdAt: nowIso,
+    });
+    return {
+      ok: false,
+      reasonCode: isBlocklisted ? "BLOCKLISTED_TARGET" : "HARD_REJECT_VERDICT",
+      reason: freshVerdict.reason,
+      approval,
+      intent: cancelledIntent,
+      receipt,
+    };
   }
 
   const reservation = deps.db.reserveDailySpendAtomic({
@@ -2693,6 +3558,9 @@ export async function decideTransactionApproval(
     dailyCapStroops: activeDailyCapStroops.toString(),
     sinceIso,
     smartAccountId: effectiveSmartAccountId,
+    mode: effectiveMode,
+    assetSacContractId: intent.sourceAsset.sacContractId,
+    assetCode: intent.sourceAsset.code,
     onChainSpentStroops,
   });
   if (!reservation.ok) {

@@ -1449,12 +1449,12 @@ describe("Audit Remediation Comprehensive Regression Suite", () => {
         );
       rawDb.close();
 
-      // Open with EvidenceBudgetDB -> runs v1->v2 migration non-destructively
+      // Open with EvidenceBudgetDB -> runs v1->v3 migration non-destructively
       const migratedDb = new EvidenceBudgetDB(dbFile);
       try {
         const readiness = migratedDb.checkReadiness();
         assert.equal(readiness.ok, true);
-        assert.equal(readiness.schemaVersion, 2);
+        assert.equal(readiness.schemaVersion, 3);
 
         const acct = migratedDb.getUserSmartAccount(SMART_ACCOUNT_A);
         assert.ok(acct);

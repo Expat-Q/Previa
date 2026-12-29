@@ -601,6 +601,7 @@ export default function PolicyPage() {
         ownerPublicKey,
         smartAccountId: prep.smartAccountId,
         ruleAttached: false,
+        deployOpId: prep.deployOpId,
       });
       setStoredUserSmartAccount(prep.smartAccountId);
       if (submitted.sessionToken) {
@@ -647,6 +648,7 @@ export default function PolicyPage() {
         ownerPublicKey,
         smartAccountId: personalAccount.smartAccountId,
         ruleAttached: true,
+        deployOpId: prep.deployOpId,
       });
       await loadPersonalAccount(ownerPublicKey);
       await loadData();
