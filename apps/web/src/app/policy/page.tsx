@@ -317,16 +317,20 @@ export default function PolicyPage() {
     loadSecurity(activeUserSmartAccountId);
   }, [activeUserSmartAccountId, loadSecurity]);
 
+  const dataReqIdRef = React.useRef(0);
+
   const loadData = useCallback(async () => {
+    const reqId = ++dataReqIdRef.current;
     setLoading(true);
     try {
-      const targetAccount = userSmartAccountId ?? undefined;
+      const targetAccount = activeUserSmartAccountId ?? userSmartAccountId ?? undefined;
       const [h, p, slRes, balRes] = await Promise.all([
         api.getHealth(),
         api.getPolicy(targetAccount),
         api.getSpendingLimit(targetAccount).catch(() => null),
         api.getBalances(targetAccount).catch(() => null),
       ]);
+      if (reqId !== dataReqIdRef.current) return;
       setHealth(h);
       setPolicyData(p);
       setSpendingLimit(slRes ?? p.spendingLimit);
@@ -346,7 +350,7 @@ export default function PolicyPage() {
     } finally {
       setLoading(false);
     }
-  }, [userSmartAccountId]);
+  }, [activeUserSmartAccountId, userSmartAccountId]);
 
   useEffect(() => {
     loadData();

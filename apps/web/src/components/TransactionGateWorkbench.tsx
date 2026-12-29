@@ -200,6 +200,9 @@ function GateWorkbenchInner({
   const [approvalNotes, setApprovalNotes] = useState("");
   const [approvalError, setApprovalError] = useState<string | null>(null);
 
+  const [walletReady, setWalletReady] = useState(false);
+  const contextReqIdRef = React.useRef(0);
+
   useEffect(() => {
     const syncWallet = () => {
       const state = getStoredWalletState();
@@ -207,6 +210,7 @@ function GateWorkbenchInner({
       setUserSmartAccountId(state.userSmartAccountId);
       setAuthType(state.authType);
       setSessionToken(state.sessionToken);
+      setWalletReady(true);
     };
     syncWallet();
     window.addEventListener(WALLET_CHANGED_EVENT, syncWallet);
@@ -228,6 +232,8 @@ function GateWorkbenchInner({
       : null;
 
   const loadContext = useCallback(async () => {
+    if (!isDemo && !walletReady) return;
+    const reqId = ++contextReqIdRef.current;
     try {
       const targetAccount = activeUserSmartAccountId ?? undefined;
       const [h, p, sl, bal] = await Promise.all([
@@ -236,6 +242,7 @@ function GateWorkbenchInner({
         api.getSpendingLimit(targetAccount).catch(() => null),
         api.getBalances(targetAccount).catch(() => null),
       ]);
+      if (reqId !== contextReqIdRef.current) return;
       setHealth(h);
       setPolicyData(p);
       setSpendingLimit(sl ?? p.spendingLimit);
@@ -246,7 +253,7 @@ function GateWorkbenchInner({
     } catch {
       // Server may be starting
     }
-  }, [activeUserSmartAccountId]);
+  }, [activeUserSmartAccountId, isDemo, walletReady]);
 
   useEffect(() => {
     loadContext();
